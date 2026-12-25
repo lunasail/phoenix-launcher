@@ -3,6 +3,7 @@ mod anim;
 mod api;
 mod atlas;
 mod cal;
+mod craft;
 mod card;
 mod edge;
 mod edit;
@@ -41,6 +42,8 @@ pub enum Panel {
     Edit,
     Character,
     Library,
+    /// Minecraft packs and mods
+    Craft,
     /// Adding a game, or matching the one with this id
     Add(Option<String>),
 }
@@ -201,6 +204,10 @@ impl Ctx {
         self.panel.set(Panel::None);
     }
     pub fn start(&self, g: Game) {
+        // which pack to play is asked there
+        if g.src == "Minecraft" {
+            return self.open(Panel::Craft);
+        }
         if !g.installed && g.src == "Tracker" && g.launch.is_empty() {
             return api::send("open_tracker", api::Id { id: g.id });
         }
@@ -260,17 +267,18 @@ struct Act {
 #[component]
 fn Ways() -> impl IntoView {
     let c = ctx();
-    const ALL: [(&str, &str, &str); 5] = [
+    const ALL: [(&str, &str, &str); 6] = [
+        ("mc", "Minecraft packs and mods", r#"<path d="M12 3l8 4.500v9L12 21l-8-4.500v-9z"/><path class="w-m" d="M4 7.500l8 4.500 8-4.500M12 12v9"/>"#),
         ("ship", "Atlas, the big screen", r#"<g class="w-s"><path d="M3 14h18l-3 6H6zM12 14V3M12 4c5 1 7 4 7 8h-7M10 6c-3 1-4 3-4 6h4"/></g>"#),
         ("pals", "Friends", r#"<g class="w-a"><circle cx="9" cy="8.500" r="3.200"/><path d="M3 19.500c0-3.600 2.700-6 6-6s6 2.400 6 6"/></g><g class="w-b"><path d="M15.500 5.600a3 3 0 0 1 0 5.800M17.600 14c2.100.8 3.400 2.900 3.400 5.500"/></g>"#),
         ("cal", "Star calendar", r#"<path d="M4 10h16"/><rect x="4" y="5.500" width="16" height="14.500" rx="2.500"/><path class="w-r" d="M8.500 3v4M15.500 3v4"/><path class="w-d" d="M12 12.300l.9 1.900 2 .25-1.500 1.400.4 2-1.800-1-1.800 1 .4-2-1.500-1.400 2-.25z"/>"#),
         ("add", "Add a game", r#"<path d="M12 5v14M5 12h14"/>"#),
         ("gear", "Settings", ""),
     ];
-    let page = |k: &str| match k { "pals" => Panel::Friends, "cal" => Panel::Calendar, "add" => Panel::Add(None), "gear" => Panel::Settings, _ => Panel::None };
+    let page = |k: &str| match k { "pals" => Panel::Friends, "cal" => Panel::Calendar, "add" => Panel::Add(None), "gear" => Panel::Settings, "mc" => Panel::Craft, _ => Panel::None };
     move || (c.look() == "tree").then(|| view! {
         <div class="ways">{ALL.map(|(k, name, pic)| {
-            let on = move || match (k, c.panel.get()) { ("pals", Panel::Friends) | ("cal", Panel::Calendar) | ("add", Panel::Add(_)) | ("gear", Panel::Settings) => true, _ => false };
+            let on = move || match (k, c.panel.get()) { ("pals", Panel::Friends) | ("cal", Panel::Calendar) | ("add", Panel::Add(_)) | ("gear", Panel::Settings) | ("mc", Panel::Craft) => true, _ => false };
             view! { <button class=format!("way w-{k}") class:on=on aria-label=name title=if k == "gear" { "Settings, Ctrl ," } else { name }
                 on:click=move |_| if k == "ship" { c.sail(true) } else { c.open(if untrack(on) { Panel::None } else { page(k) }) }
                 inner_html=if pic.is_empty() { svg("gear") } else { format!(r#"<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.800" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">{pic}</svg>"#) }></button> }
@@ -318,6 +326,9 @@ fn Bar() -> impl IntoView {
 fn App() -> impl IntoView {
     let c = Ctx::new();
     provide_context(c);
+    let desk = craft::Desk::new();
+    provide_context(desk);
+    craft::listen(c, desk);
     api::listen("changed", move |_| load(c));
     api::listen("now", move |v| {
         let n: Option<Now> = serde_wasm_bindgen::from_value(v).ok();
@@ -343,7 +354,7 @@ fn App() -> impl IntoView {
     on_cleanup(move || focus.remove());
 
     let keys = window_event_listener(leptos::ev::keydown, move |e| {
-        if extras::keys(c, &e) {
+        if extras::keys(c, &e) || craft::keys(c, desk, &e) {
             return;
         }
         let k = e.key();
@@ -406,7 +417,7 @@ fn App() -> impl IntoView {
     );
 
     let look = Memo::new(move |_| c.look());
-    let busy = Memo::new(move |_| match c.panel.get() { Panel::None => false, Panel::Search => look.get() != "atlas", _ => look.get() == "tree" });
+    let busy = Memo::new(move |_| match c.panel.get() { Panel::None => false, Panel::Craft => true, Panel::Search => look.get() != "atlas", _ => look.get() == "tree" });
     pad::listen(c);
     extras::follow(c);
     extras::marks(c);
@@ -445,6 +456,7 @@ fn App() -> impl IntoView {
                 <parts::Layer open=Signal::derive(move || c.panel.get() == Panel::Search && look.get() != "atlas") cls="ovl top0"><panels::Search /></parts::Layer>
                 <parts::Layer open=Signal::derive(move || matches!(c.panel.get(), Panel::Add(_)) && look.get() == "tree") cls="ovl"><panels::Add of=add.get_untracked() /></parts::Layer>
                 <parts::Layer open=is(Panel::Settings) cls="ovl"><panels::Settings_ /></parts::Layer>
+                <craft::Page />
                 <div class="toasts" role="status">{move || c.toast.get().map(|(t, bad, _)| view! { <div class="toast" class:bad=bad>{t}</div> })}</div>
             </main>
             <extras::Viewer />

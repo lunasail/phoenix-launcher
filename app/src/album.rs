@@ -30,7 +30,7 @@ struct File {
     len: u64,
 }
 
-fn folder(id: &GUID) -> Option<PathBuf> {
+pub fn folder(id: &GUID) -> Option<PathBuf> {
     unsafe {
         let p = SHGetKnownFolderPath(id, KF_FLAG_DEFAULT, None).ok()?;
         let s = p.to_string().ok();
@@ -209,7 +209,7 @@ pub fn serve(next: impl Fn() -> Option<Job>, find: impl Fn(char, &str) -> Option
             ('i' | 'l', Ok(n)) => fs::read(crate::marks::file(cache, kind, n)).ok().map(|b| (b, "image/png")),
             ('i' | 'l', _) => None,
             // a guide can be any kind of picture
-            ('g', _) => find('g', &key).and_then(|p| Some((fs::read(&p).ok()?, match p.extension()?.to_string_lossy().to_lowercase().as_str() { "png" => "image/png", "webp" => "image/webp", "gif" => "image/gif", "bmp" => "image/bmp", _ => "image/jpeg" }))),
+            ('g' | 'm', _) => find(kind, &key).and_then(|p| Some((fs::read(&p).ok()?, match p.extension()?.to_string_lossy().to_lowercase().as_str() { "png" => "image/png", "webp" => "image/webp", "gif" => "image/gif", "bmp" => "image/bmp", _ => "image/jpeg" }))),
             _ => find(kind, &key).and_then(|p| load(&p, &key, kind == 's', cache)),
         };
         let b = Response::builder();

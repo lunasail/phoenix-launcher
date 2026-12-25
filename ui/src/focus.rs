@@ -201,7 +201,7 @@ pub fn Focus() -> impl IntoView {
 
     // ---- keys and wheel
     // search opens over whatever is there
-    let open = Memo::new(move |old: Option<&Panel>| c.panel.with(|p| if *p == Panel::Search { old.cloned().unwrap_or(Panel::None) } else { p.clone() }));
+    let open = Memo::new(move |old: Option<&Panel>| c.panel.with(|p| if matches!(p, Panel::Search | Panel::Craft) { old.cloned().unwrap_or(Panel::None) } else { p.clone() }));
     let study = Memo::new(move |_| open.with(|p| *p == Panel::Study));
     let paged = Memo::new(move |_| !matches!(open.get(), Panel::None | Panel::Study | Panel::Character));
     let tab = RwSignal::new(0usize);

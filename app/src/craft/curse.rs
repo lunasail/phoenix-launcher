@@ -1,0 +1,401 @@
+//! CurseForge: searching, the pages of mods, and their files. The key is CURSEFORGE_KEY in start.rs,
+//! and it only ever goes to CurseForge. Its things carry "cf:" in front of their number.
+use super::rinth::{date, day, size, Ver, AGENT};
+use super::start::CURSEFORGE_KEY;
+use super::{lock, md};
+use serde_json::{json, Value};
+use shared::craft::*;
+use std::collections::HashMap;
+use std::sync::{LazyLock, Mutex};
+use std::time::Duration;
+
+const API: &str = "https://api.curseforge.com/v1";
+const MINECRAFT: u32 = 432;
+const PICS: &str = "https://media.forgecdn.net/";
+/// What kind each project is and where its page is, for as long as Phoenix runs
+static KNOWN: LazyLock<Mutex<HashMap<u32, (u32, String)>>> = LazyLock::new(Default::default);
+
+pub const KEYLESS: &str = "CurseForge's search isn't in this version of Phoenix.";
+
+/// A stand-in on this PC while testing.
+fn stand_in() -> Option<String> {
+    std::env::var("PHOENIX_CURSE").ok().filter(|u| u.starts_with("http://localhost:"))
+}
+fn at(url: &str) -> String {
+    match stand_in() {
+        Some(b) => format!("{b}/{}", url.trim_start_matches("https://")),
+        None => url.into(),
+    }
+}
+fn key() -> Option<&'static str> {
+    Some(CURSEFORGE_KEY.trim()).filter(|k| !k.is_empty())
+}
+pub fn ready() -> bool {
+    key().is_some()
+}
+const REFUSED: &str = "CurseForge doesn't accept Phoenix's key.";
+fn ask(path: &str, q: &[(&str, String)], body: Option<Value>) -> Result<Value, String> {
+    ask_with(key().ok_or(KEYLESS)?, path, q, body)
+}
+fn ask_with(k: &str, path: &str, q: &[(&str, String)], body: Option<Value>) -> Result<Value, String> {
+    let url = at(&format!("{API}{path}"));
+    for n in 0..3 {
+        let limit = Some(Duration::from_secs(45));
+        let r = match &body {
+            Some(b) => ureq::post(&url).header("User-Agent", AGENT).header("x-api-key", k).config().max_redirects(0).timeout_global(limit).http_status_as_error(false).build().send_json(b),
+            None => {
+                let mut r = ureq::get(&url).header("User-Agent", AGENT).header("x-api-key", k);
+                for (k, v) in q {
+                    r = r.query(*k, v);
+                }
+                r.config().max_redirects(0).timeout_global(limit).http_status_as_error(false).build().call()
+            }
+        };
+        let mut a = r.map_err(|_| "CurseForge can't be reached right now.")?;
+        return match a.status().as_u16() {
+            200 => a.body_mut().with_config().limit(60_000_000).read_json().map_err(|_| "CurseForge sent something Phoenix couldn't read.".into()),
+            401 | 403 => Err(REFUSED.into()),
+            404 => Err("CurseForge doesn't have this any more.".into()),
+            429 if n < 2 => {
+                std::thread::sleep(Duration::from_secs(4 + n * 10));
+                continue;
+            }
+            429 => Err("CurseForge is busy. Try again in a minute.".into()),
+            c => Err(format!("CurseForge answered with an error ({c}). Try again in a moment.")),
+        };
+    }
+    Err("CurseForge is busy. Try again in a minute.".into())
+}
+pub fn is(id: &str) -> bool {
+    id.starts_with("cf:")
+}
+pub fn num(id: &str) -> Option<u32> {
+    id.strip_prefix("cf:")?.parse().ok().filter(|n| *n > 0)
+}
+fn s(v: &Value) -> String {
+    v.as_str().unwrap_or("").to_string()
+}
+fn list(v: &Value) -> impl Iterator<Item = &Value> {
+    v["data"].as_array().into_iter().flatten()
+}
+/// One of its pages, and never another site.
+pub fn page(u: &str) -> bool {
+    u.starts_with("https://www.curseforge.com/") && !u.chars().any(|c| c.is_whitespace() || c.is_control() || "\"'<>".contains(c))
+}
+
+/// CurseForge's number for finished packs
+const PACKS: u32 = 4471;
+/// Its numbers for the loaders
+const KINDS: [(&str, u32); 4] = [("Forge", 1), ("Fabric", 4), ("Quilt", 5), ("NeoForge", 6)];
+fn kind_of(loader: &str) -> Option<u32> {
+    KINDS.iter().find(|k| k.0 == loader).map(|k| k.1)
+}
+/// What a finished pack runs on: what was asked for, or else its newest.
+fn runs_on(p: &Pack, v: &Value) -> String {
+    let all = || v["latestFilesIndexes"].as_array().into_iter().flatten();
+    let mc = if p.mc.is_empty() { all().map(|f| s(&f["gameVersion"])).max_by_key(|v| super::files::nums(v)).unwrap_or_default() } else { p.mc.clone() };
+    let l: Vec<&str> = if p.loader.is_empty() { KINDS.iter().filter(|k| all().any(|f| f["gameVersion"] == mc.as_str() && f["modLoader"] == k.1)).map(|k| k.0).collect() } else { vec![&p.loader] };
+    super::rinth::on(&mc, &l)
+}
+
+fn hit(v: &Value) -> Hit {
+    let n = v["id"].as_u64().unwrap_or(0) as u32;
+    let p = s(&v["links"]["websiteUrl"]);
+    lock(&KNOWN).insert(n, (v["classId"].as_u64().unwrap_or(0) as u32, if page(&p) { p } else { String::new() }));
+    Hit { pid: format!("cf:{n}"), title: super::rinth::clean(&s(&v["name"])), desc: super::rinth::clean(&s(&v["summary"])), icon: picture(&v["logo"]["thumbnailUrl"]), downloads: v["downloadCount"].as_f64().unwrap_or(0.0) as u64, by: s(&v["authors"][0]["name"]), ..Default::default() }
+}
+fn picture(v: &Value) -> String {
+    v.as_str().filter(|u| u.starts_with(PICS)).unwrap_or("").to_string()
+}
+/// The one loader to ask for, by CurseForge's number. Where a pack can use two, the one with more mods.
+fn loader(p: &Pack) -> Option<u32> {
+    match (p.loader.as_str(), p.mc.as_str()) {
+        ("NeoForge", "1.20.1") | ("Forge", _) => Some(1),
+        ("NeoForge", _) => Some(6),
+        ("Fabric" | "Quilt", _) => Some(4),
+        _ => None,
+    }
+}
+/// Modrinth's word for a kind of mod, as CurseForge's number.
+fn category(c: &str) -> Option<u32> {
+    [("optimization", 6814), ("technology", 412), ("magic", 419), ("worldgen", 406), ("food", 436), ("mobs", 411), ("storage", 420), ("transportation", 414), ("decoration", 424), ("utility", 5191)].iter().find(|x| x.0 == c).map(|x| x.1)
+}
+/// The kinds of finished packs by Modrinth's words, and how CurseForge's names for them start. Asked for once.
+fn pack_category(c: &str) -> Result<Option<u64>, String> {
+    static ALL: LazyLock<Mutex<Vec<(String, u64)>>> = LazyLock::new(Default::default);
+    let Some(name) = [("adventure", "adventure"), ("technology", "tech"), ("magic", "magic"), ("quests", "quest"), ("combat", "combat"), ("challenging", "hardcore"), ("lightweight", "small"), ("kitchen-sink", "extra large"), ("multiplayer", "multiplayer")].iter().find(|x| x.0 == c).map(|x| x.1) else { return Ok(None) };
+    if lock(&ALL).is_empty() {
+        let v = ask("/categories", &[("gameId", MINECRAFT.to_string()), ("classId", PACKS.to_string())], None)?;
+        *lock(&ALL) = list(&v).filter_map(|c| Some((s(&c["name"]).to_lowercase(), c["id"].as_u64()?))).collect();
+    }
+    lock(&ALL).iter().find(|x| x.0.starts_with(name)).map(|x| Some(x.1)).ok_or("CurseForge doesn't sort its packs this way, so only Modrinth's are here.".into())
+}
+pub fn search(p: &Pack, kind: &str, text: &str, sort: &str, cat: &str, skip: usize) -> Result<Hits, String> {
+    let when = if sort == "newest" { "dateReleased" } else { "dateModified" };
+    // its own numbers: most downloads, last updated, newest, best match, most popular
+    let sort = match sort { "downloads" => 6, "updated" => 3, "newest" => 11, _ if !text.trim().is_empty() => 13, _ => 2 };
+    let class = match kind { "resourcepack" => 12, "shader" => 6552, "modpack" => PACKS, _ => 6 };
+    if kind == "modpack" && p.mc.is_empty() && !p.loader.is_empty() {
+        return Err("CurseForge can only look for a loader together with a Minecraft version. Pick a version to see its packs too.".into());
+    }
+    let mut q = vec![("gameId", MINECRAFT.to_string()), ("classId", class.to_string()), ("sortField", sort.to_string()), ("sortOrder", "desc".into()), ("index", skip.min(9_970).to_string()), ("pageSize", "30".into())];
+    let text: String = text.trim().chars().take(100).collect();
+    if !text.is_empty() {
+        q.push(("searchFilter", text));
+    }
+    if !p.mc.is_empty() {
+        q.push(("gameVersion", p.mc.clone()));
+    }
+    if kind == "mod" {
+        q.extend(loader(p).map(|l| ("modLoaderType", l.to_string())));
+        q.extend(category(cat).map(|c| ("categoryId", c.to_string())));
+    }
+    if kind == "modpack" {
+        q.extend(kind_of(&p.loader).map(|l| ("modLoaderType", l.to_string())));
+        q.extend(pack_category(cat)?.map(|c| ("categoryId", c.to_string())));
+    }
+    let v = ask("/mods/search", &q, None)?;
+    // it never shows more than the first 10,000
+    Ok(Hits { cf: v["pagination"]["totalCount"].as_u64().unwrap_or(0).min(10_000), list: list(&v).map(|m| Hit { at: date(&s(&m[when])), on: if kind == "modpack" { runs_on(p, m) } else { String::new() }, ..hit(m) }).collect(), ..Default::default() })
+}
+/// How many mods there are for a version of the game and a loader. It stops counting at 10,000.
+pub fn count(mc: &str, loader: &str) -> Result<u64, String> {
+    let l = kind_of(loader).ok_or("No loader.")?;
+    let v = ask("/mods/search", &[("gameId", MINECRAFT.to_string()), ("classId", "6".into()), ("gameVersion", mc.into()), ("modLoaderType", l.to_string()), ("pageSize", "1".into())], None)?;
+    v["pagination"]["totalCount"].as_u64().map(|n| n.min(10_000)).ok_or("CurseForge sent something Phoenix couldn't read.".into())
+}
+/// Every version of a finished pack, or only those for one version of the game and one loader.
+pub fn pack_versions(pid: &str, mc: &str, loader: &str) -> Result<Vec<Ver>, String> {
+    let n = num(pid).ok_or("That isn't on CurseForge.")?;
+    let page = known(&[n])?.remove(&n).filter(|k| k.0 == PACKS).ok_or("That isn't a pack on CurseForge.")?.1;
+    let mut q = vec![("pageSize", "50".to_string())];
+    if !mc.is_empty() {
+        q.push(("gameVersion", mc.into()));
+    }
+    let want = loader.to_lowercase();
+    let mut l: Vec<Ver> = list(&ask(&format!("/mods/{n}/files"), &q, None)?).filter(|f| f["isServerPack"] != true).filter_map(|f| read(f, PACKS, &page)).filter(|v| v.file.ends_with(".zip") && (want.is_empty() || v.loaders.is_empty() || v.loaders.contains(&want))).collect();
+    l.sort_by_key(|v| std::cmp::Reverse(v.at));
+    Ok(l)
+}
+/// Its pictures may only come from its own server.
+pub fn pic(u: &str) -> bool {
+    u.starts_with(PICS)
+}
+fn many(ids: &[u32]) -> Result<Vec<Value>, String> {
+    let mut out = vec![];
+    for c in ids.chunks(200) {
+        out.extend(ask("/mods", &[], Some(json!({ "modIds": c, "filterPcOnly": false })))?["data"].as_array_mut().map(std::mem::take).unwrap_or_default());
+    }
+    Ok(out)
+}
+pub fn projects(ids: &[String]) -> Result<Vec<Hit>, String> {
+    Ok(many(&ids.iter().filter_map(|i| num(i)).collect::<Vec<_>>())?.iter().map(hit).collect())
+}
+
+const LOADERS: [&str; 4] = ["neoforge", "forge", "fabric", "quilt"];
+/// `kind` is CurseForge's number for mods, texture packs or shaders.
+fn read(v: &Value, kind: u32, page: &str) -> Option<Ver> {
+    let (m, id) = (v["modId"].as_u64()?, v["id"].as_u64()?);
+    // 1 is a SHA-1, 2 an MD5
+    let sha = v["hashes"].as_array()?.iter().find(|h| h["algo"] == 1).map(|h| s(&h["value"]))?;
+    let deps = |k: u64| v["dependencies"].as_array().into_iter().flatten().filter(move |d| d["relationType"] == k).filter_map(|d| Some(format!("cf:{}", d["modId"].as_u64()?)));
+    let loaders = match kind {
+        12 => vec!["minecraft".to_string()],
+        6552 => vec!["iris".to_string()],
+        _ => v["gameVersions"].as_array().into_iter().flatten().map(|x| s(x).to_lowercase()).filter(|x| LOADERS.contains(&x.as_str())).collect(),
+    };
+    if v["isAvailable"] == false || sha.len() != 40 {
+        return None;
+    }
+    Some(Ver {
+        pid: format!("cf:{m}"),
+        vid: format!("cf:{id}"),
+        name: s(&v["displayName"]).trim_end_matches(".jar").trim_end_matches(".zip").to_string(),
+        kind: match v["releaseType"].as_u64() { Some(1) => "release", Some(2) => "beta", _ => "alpha" }.into(),
+        at: date(&s(&v["fileDate"])),
+        file: s(&v["fileName"]),
+        // left out when the author only allows downloads on CurseForge itself
+        url: s(&v["downloadUrl"]),
+        // the page that starts the download by itself, or at least the project's own
+        page: if page.is_empty() { format!("https://www.curseforge.com/projects/{m}") } else { format!("{page}/download/{id}") },
+        sha,
+        size: v["fileLength"].as_u64().unwrap_or(0),
+        needs: deps(3).map(|d| (d, String::new())).collect(),
+        clash: deps(5).collect(),
+        loaders,
+    })
+}
+/// The kind and page of these projects, asked for when they aren't known yet.
+fn known(ids: &[u32]) -> Result<HashMap<u32, (u32, String)>, String> {
+    let new: Vec<u32> = { let k = lock(&KNOWN); ids.iter().copied().filter(|i| !k.contains_key(i)).collect() };
+    if !new.is_empty() {
+        many(&new)?.iter().for_each(|m| drop(hit(m)));
+    }
+    let k = lock(&KNOWN);
+    Ok(ids.iter().filter_map(|i| Some((*i, k.get(i)?.clone()))).collect())
+}
+fn all(v: &Value) -> Result<Vec<Ver>, String> {
+    let mut ids: Vec<u32> = list(v).filter_map(|f| Some(f["modId"].as_u64()? as u32)).collect();
+    ids.sort();
+    ids.dedup();
+    let k = known(&ids)?;
+    Ok(list(v).filter_map(|f| { let (kind, page) = k.get(&(f["modId"].as_u64()? as u32))?; read(f, *kind, page) }).collect())
+}
+/// Files from before loaders were named are for Forge.
+fn suits(v: &Ver, mine: &[&str]) -> bool {
+    v.at_folder() != "mods" || if v.loaders.is_empty() { mine.contains(&"forge") } else { v.loaders.iter().any(|l| mine.contains(&l.as_str())) }
+}
+pub fn fitting(p: &Pack, pid: &str) -> Result<Vec<Ver>, String> {
+    let n = num(pid).ok_or("That isn't on CurseForge.")?;
+    let mine = super::rinth::loaders(p);
+    let (kind, page) = known(&[n])?.remove(&n).unwrap_or_default();
+    let mut q = vec![("gameVersion", p.mc.clone()), ("pageSize", "50".to_string())];
+    if let (6, [_], Some(l)) = (kind, mine.as_slice(), loader(p)) {
+        q.push(("modLoaderType", l.to_string()));
+    }
+    let mut l: Vec<Ver> = list(&ask(&format!("/mods/{n}/files"), &q, None)?).filter_map(|f| read(f, kind, &page)).filter(|v| suits(v, &mine)).collect();
+    l.sort_by_key(|v| std::cmp::Reverse(v.at));
+    Ok(l)
+}
+pub fn by_ids(ids: &[String]) -> Result<Vec<Ver>, String> {
+    let mut out = vec![];
+    for c in ids.iter().filter_map(|i| num(i)).collect::<Vec<_>>().chunks(200) {
+        out.extend(all(&ask("/mods/files", &[], Some(json!({ "fileIds": c })))?)?);
+    }
+    Ok(out)
+}
+/// Which files CurseForge knows, by their fingerprints.
+pub fn by_prints(prints: &[u32]) -> Result<Vec<(u32, Ver)>, String> {
+    let mut out = vec![];
+    for c in prints.chunks(500) {
+        let mut v = ask(&format!("/fingerprints/{MINECRAFT}"), &[], Some(json!({ "fingerprints": c })))?;
+        let v = json!({ "data": v["data"]["exactMatches"].as_array_mut().into_iter().flatten().map(|m| m["file"].take()).collect::<Vec<_>>() });
+        let of: HashMap<String, u32> = list(&v).filter_map(|f| Some((format!("cf:{}", f["id"].as_u64()?), f["fileFingerprint"].as_u64()? as u32))).collect();
+        out.extend(all(&v)?.into_iter().filter_map(|x| Some((*of.get(&x.vid)?, x))));
+    }
+    Ok(out)
+}
+/// The newest file of each project for this pack: its number and name. `test` says which may be test versions.
+pub fn newest(p: &Pack, l: &[(u32, bool)]) -> Result<HashMap<u32, (u32, String)>, String> {
+    let mine: Vec<u64> = super::rinth::loaders(p).iter().filter_map(|l| match *l { "forge" => Some(1), "fabric" => Some(4), "quilt" => Some(5), "neoforge" => Some(6), _ => None }).collect();
+    let mut out = HashMap::new();
+    for m in many(&l.iter().map(|x| x.0).collect::<Vec<_>>())? {
+        let Some(n) = m["id"].as_u64().map(|n| n as u32) else { continue };
+        let test = l.iter().any(|x| x.0 == n && x.1);
+        let best = m["latestFilesIndexes"].as_array().into_iter().flatten().filter(|f| f["gameVersion"] == p.mc.as_str() && (f["releaseType"] == 1 || test)).filter(|f| match f["modLoader"].as_u64() { Some(0) | None => m["classId"] != 6 || mine.contains(&1), Some(x) => mine.contains(&x) }).filter_map(|f| Some((f["fileId"].as_u64()? as u32, s(&f["filename"])))).max();
+        if let Some(b) = best {
+            out.insert(n, b);
+        }
+    }
+    Ok(out)
+}
+/// Only CurseForge's own file servers ever see the key.
+pub fn cdn(u: &str) -> bool {
+    u.strip_prefix("https://").and_then(|r| r.split(['/', '?', '#']).next()).is_some_and(|h| h.strip_suffix(".forgecdn.net").is_some_and(|x| !x.is_empty() && x.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')))
+}
+/// Opens a file for reading. Every step on the way is looked at before the key goes there.
+pub fn open(url: &str) -> Result<ureq::http::Response<ureq::Body>, String> {
+    let k = key().ok_or(KEYLESS)?;
+    let mut url = url.replace(' ', "%20");
+    for _ in 0..5 {
+        if !cdn(&url) {
+            break;
+        }
+        let r = ureq::get(at(&url)).header("User-Agent", AGENT).header("x-api-key", k).config().max_redirects(0).max_redirects_will_error(false).timeout_connect(Some(Duration::from_secs(20))).timeout_global(Some(Duration::from_secs(1200))).http_status_as_error(false).build().call().map_err(|_| "CurseForge's file server can't be reached right now.")?;
+        match r.status().as_u16() {
+            200 => return Ok(r),
+            300..=399 => {
+                let to = r.headers().get("location").and_then(|l| l.to_str().ok()).unwrap_or("");
+                url = if to.starts_with('/') { format!("https://{}{to}", url[8..].split('/').next().unwrap_or("")) } else { to.replace(' ', "%20") };
+            }
+            401 | 403 => return Err(REFUSED.into()),
+            _ => return Err("CurseForge didn't hand out this file.".into()),
+        }
+    }
+    Err("CurseForge keeps this file in a place Phoenix doesn't know, so it wasn't fetched.".into())
+}
+
+pub fn about(p: Option<&Pack>, pid: &str) -> Result<About, String> {
+    let n = num(pid).ok_or("That isn't on CurseForge.")?;
+    let (v, body) = std::thread::scope(|t| {
+        let b = t.spawn(|| ask(&format!("/mods/{n}/description"), &[], None));
+        (ask(&format!("/mods/{n}"), &[], None), b.join().ok().and_then(Result::ok).unwrap_or_default())
+    });
+    let v = &v?["data"];
+    if v["gameId"] != MINECRAFT {
+        return Err("That isn't for Minecraft.".into());
+    }
+    let h = hit(v);
+    let vers = match p { Some(p) => fitting(p, pid), None => pack_versions(pid, "", "") }.unwrap_or_default();
+    let best = super::rinth::best(&vers);
+    let mut needs = best.map(|b| projects(&b.needs.iter().map(|n| n.0.clone()).collect::<Vec<_>>()).unwrap_or_default()).unwrap_or_default();
+    needs.truncate(30);
+    let mut facts: Vec<(String, String)> = vec![];
+    if let Some(b) = best {
+        facts.push(("Newest for you".into(), b.name.clone()));
+        facts.push(("Size".into(), size(b.size)));
+    }
+    if let Some(d) = v["dateModified"].as_str() {
+        facts.push(("Last update".into(), day(date(d))));
+    }
+    if !h.by.is_empty() {
+        facts.push(("Made by".into(), h.by.clone()));
+    }
+    if best.is_some_and(|b| b.url.is_empty()) {
+        facts.push(("Download".into(), "By hand, on CurseForge".into()));
+    }
+    let own = s(&v["links"]["websiteUrl"]);
+    let mut links = vec![("Open on CurseForge".to_string(), if page(&own) { own } else { format!("https://www.curseforge.com/projects/{n}") })];
+    for (k, t) in [("issuesUrl", "Report a problem"), ("sourceUrl", "Its code"), ("wikiUrl", "Wiki")] {
+        if let Some(u) = v["links"][k].as_str().filter(|u| u.starts_with("https://")) {
+            links.push((t.into(), u.into()));
+        }
+    }
+    Ok(About { hit: h, body: md::html(body["data"].as_str().unwrap_or("")), pics: v["screenshots"].as_array().into_iter().flatten().take(12).map(|x| picture(&x["url"])).filter(|u| !u.is_empty()).collect(), needs, versions: vers.iter().take(8).map(|v| (v.name.clone(), v.at, v.kind.clone())).collect(), facts, links, fits: !vers.is_empty() })
+}
+
+/// CurseForge's fingerprint: MurmurHash2 over everything but spaces and line ends.
+pub fn print(b: &[u8]) -> u32 {
+    const M: u32 = 0x5bd1_e995;
+    let b: Vec<u8> = b.iter().copied().filter(|c| !matches!(c, 9 | 10 | 13 | 32)).collect();
+    let mut h = 1 ^ b.len() as u32;
+    let mut c = b.chunks_exact(4);
+    for k in &mut c {
+        let mut k = u32::from_le_bytes([k[0], k[1], k[2], k[3]]).wrapping_mul(M);
+        k = (k ^ (k >> 24)).wrapping_mul(M);
+        h = h.wrapping_mul(M) ^ k;
+    }
+    let r = c.remainder();
+    if !r.is_empty() {
+        r.iter().enumerate().for_each(|(i, x)| h ^= (*x as u32) << (8 * i));
+        h = h.wrapping_mul(M);
+    }
+    h = (h ^ (h >> 13)).wrapping_mul(M);
+    h ^ (h >> 15)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reads_files_and_keeps_authors_wishes() {
+        let f = |open: bool, l: &[&str]| json!({"id": 7, "modId": 5, "displayName": "Thing 1.2.jar", "fileName": "thing.jar", "releaseType": 1, "fileDate": "2026-12-08T00:01:01Z", "fileLength": 9, "isAvailable": true, "hashes": [{"algo": 2, "value": "b"}, {"algo": 1, "value": "a".repeat(40)}], "gameVersions": l, "downloadUrl": open.then_some("https://edge.forgecdn.net/files/1/2/thing.jar"), "dependencies": [{"modId": 9, "relationType": 3}, {"modId": 8, "relationType": 2}, {"modId": 4, "relationType": 5}]});
+        let v = read(&f(true, &["1.21.1", "NeoForge", "Client"]), 6, "https://www.curseforge.com/minecraft/mc-mods/thing").unwrap();
+        assert_eq!((v.pid.as_str(), v.vid.as_str(), v.name.as_str(), v.at_folder(), &v.needs[..], &v.clash[..]), ("cf:5", "cf:7", "Thing 1.2", "mods", &[("cf:9".to_string(), String::new())][..], &["cf:4".to_string()][..]));
+        assert!(cdn(&v.url) && suits(&v, &["neoforge"]) && !suits(&v, &["fabric"]));
+        // no download outside CurseForge: only its page is offered
+        let v = read(&f(false, &["1.12.2"]), 6, "https://www.curseforge.com/minecraft/mc-mods/thing").unwrap();
+        assert!(v.url.is_empty() && v.page == "https://www.curseforge.com/minecraft/mc-mods/thing/download/7" && suits(&v, &["forge"]) && !suits(&v, &["fabric"]));
+        assert_eq!(read(&f(true, &[]), 12, "").unwrap().at_folder(), "resourcepacks");
+        assert!(!page("https://www.curseforge.com.evil.example/") && num("cf:0").is_none() && num("cf:1/2").is_none() && num("abc").is_none());
+        for u in ["https://forgecdn.net.evil.example/a", "http://edge.forgecdn.net/a", "https://evil.example/.forgecdn.net", "https://a@evil.forgecdn.net/", "https://.forgecdn.net/a", "https://edge.forgecdn.net:81/a"] {
+            assert!(!cdn(u), "{u}");
+        }
+    }
+    #[test]
+    fn fingerprints_skip_spaces() {
+        assert_eq!(print(b"a b\r\nc\td"), print(b"abcd"));
+        assert_ne!(print(b"abcd"), print(b"abce"));
+    }
+}

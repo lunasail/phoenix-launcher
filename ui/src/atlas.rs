@@ -356,7 +356,7 @@ pub fn Atlas() -> impl IntoView {
 
     // ---- keys, and the controller through them
     let page = Memo::new(move |_| match c.panel.get() {
-        Panel::None | Panel::Study => 0,
+        Panel::None | Panel::Study | Panel::Craft => 0,
         Panel::Library | Panel::Search | Panel::Character => 1,
         Panel::Calendar => 2,
         Panel::Settings => 3,

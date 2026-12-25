@@ -1,0 +1,5 @@
+New pack finds ready packs on CurseForge too, next to the ones from Modrinth. Each one says where it is from
+CurseForge packs can be installed right from Phoenix
+Filter ready packs by site, kind, Minecraft version and loader, and sort them by downloads, last update or newest
+When you make your own pack, you see how many mods each version and loader has on both sites
+The lists you choose from match your theme now

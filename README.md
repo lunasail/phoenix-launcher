@@ -33,7 +33,7 @@ Phoenix only installs what carries the maker's signature. The key is `%USERPROFI
 
 ## Tests
 
-Tests: `cargo test -p phoenix-launcher` for the Windows side. `ui/src/layout.rs` has no dependencies, so `rustc --test ui/src/layout.rs` runs the layout tests.
+Tests: `cargo test -p phoenix-launcher` for the Windows side. To try the Minecraft part without touching real folders, set `PHOENIX_DATA`, `PHOENIX_PACKS`, `PHOENIX_PRISM`, `PHOENIX_MC`, `PHOENIX_DOWNLOADS` and `PHOENIX_LAUNCHER`. `PHOENIX_CURSE` and `PHOENIX_MSA` point CurseForge, and Microsoft with Mojang, at a stand-in on `http://localhost:`. `ui/src/layout.rs` has no dependencies, so `rustc --test ui/src/layout.rs` runs the layout tests.
 
 ## Where things are
 
@@ -50,6 +50,15 @@ Tests: `cargo test -p phoenix-launcher` for the Windows side. `ui/src/layout.rs`
 | `app/src/deeds.rs` | Steam achievements, read from the files Steam keeps on this PC |
 | `app/src/mode.rs` | Game modes: HDR, sound output and programs to close, and putting it all back |
 | `app/src/live.rs` | Steam friends (through the website), the weather and the controller's battery |
+| `app/src/craft/mod.rs` | Minecraft packs: the list, what is in them, installs, updates |
+| `app/src/craft/rinth.rs`, `md.rs` | Asks Modrinth, and turns an author's page into plain blocks |
+| `app/src/craft/curse.rs` | Asks CurseForge, with `CURSEFORGE_KEY` from `start.rs` |
+| `app/src/craft/sign.rs`, `game.rs` | Signing in with Microsoft and starting the game without the Minecraft Launcher. Needs an own ID approved by Mojang in `MICROSOFT_ID` (`start.rs`) |
+| `app/src/craft/prism.rs` | Reads and copies packs from Prism. Never changes them, never opens the accounts file |
+| `app/src/craft/points.rs` | Save points and going back |
+| `app/src/craft/hand.rs` | Mods downloaded by hand: from Downloads into the pack |
+| `app/src/craft/start.rs`, `run.rs` | Loaders, the official Minecraft Launcher's list, and which pack is being played |
+| `ui/src/craft.rs` | The Minecraft page |
 | `app/src/guide.rs` | The window with a game's map or guide |
 | `app/src/update.rs` | Finds, checks and starts updates |
 | `release/` | Signs updates. For the maker only |

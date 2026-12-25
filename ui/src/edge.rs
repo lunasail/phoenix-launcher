@@ -231,7 +231,8 @@ pub fn arrive(c: Ctx) {
         if to.is_empty() {
             return;
         }
-        if c.atlas.get_untracked() {
+        // the packs have a look of their own there
+        if c.atlas.get_untracked() && to != "packs" {
             c.sail(false)
         }
         // what a closing Atlas leaves behind has to settle first
@@ -240,6 +241,7 @@ pub fn arrive(c: Ctx) {
                 "search" => c.open(crate::Panel::Search),
                 "calendar" => c.open(crate::Panel::Calendar),
                 "friends" => c.open(crate::Panel::Friends),
+                "packs" => c.open(crate::Panel::Craft),
                 t => if let Some(id) = t.strip_prefix("game:") { c.show(id.into()) },
             },
             Duration::from_millis(60),

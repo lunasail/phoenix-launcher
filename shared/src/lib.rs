@@ -2,6 +2,7 @@
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
+pub mod craft;
 pub mod gear;
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]

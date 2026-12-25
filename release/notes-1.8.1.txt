@@ -1,0 +1,2 @@
+The form for pasting a CurseForge key is gone
+You can still download files from CurseForge by hand, and Phoenix puts them in your pack

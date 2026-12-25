@@ -18,7 +18,7 @@ const TABS: [(&str, &str); 7] = [("Quest", "flag"), ("Lore", "book"), ("Chronicl
 /// The page of the menu a panel stands for. Search opens over whatever is there.
 fn page_of(p: &Panel) -> Option<usize> {
     match p {
-        Panel::Search => None,
+        Panel::Search | Panel::Craft => None,
         Panel::Edit => Some(6),
         Panel::Add(_) => Some(7),
         p => Some(PAGES.iter().position(|x| x.1 == *p).unwrap_or(0)),
@@ -220,7 +220,7 @@ pub fn Quest() -> impl IntoView {
     };
     let turn = move |d: usize| c.open(PAGES[(page.get_untracked().min(5) + d) % 6].1.clone());
     let keys = window_event_listener(leptos::ev::keydown, move |e| {
-        if typing(&e) || e.ctrl_key() || e.alt_key() || c.atlas.get_untracked() || c.panel.with_untracked(|p| matches!(p, Panel::Search | Panel::Edit | Panel::Add(_))) {
+        if typing(&e) || e.ctrl_key() || e.alt_key() || c.atlas.get_untracked() || c.panel.with_untracked(|p| matches!(p, Panel::Search | Panel::Craft | Panel::Edit | Panel::Add(_))) {
             return;
         }
         let k = e.key().to_lowercase();
@@ -358,6 +358,7 @@ pub fn Quest() -> impl IntoView {
                 <nav class="qtabs" node_ref=nav aria-label="Game menu">
                     <kbd>"Q"</kbd>
                     {PAGES.into_iter().enumerate().map(|(i, (t, p))| view! { <button aria-current=move || (page.get() == i).to_string() on:click=move |_| c.open(p.clone())>{t}</button> }).collect_view()}
+                    <button on:click=move |_| c.open(Panel::Craft)>"Minecraft"</button>
                     <kbd>"E"</kbd>
                     <u style=move || { let (x, w) = under.get(); format!("transform:translateX({x}px) scaleX({w})") }></u>
                 </nav>

@@ -1,0 +1,8 @@
+Minecraft packs live in Phoenix now. Open Minecraft, or press the cube on the skill tree
+Copies your packs from Prism with mods, settings, worlds and hours. The ones in Prism aren't changed
+Search Modrinth and CurseForge together for mods, texture packs and shaders. Click one to read about it, add it, and what it needs comes along
+Make an empty pack, or get a ready one from Modrinth
+Switch mods on and off, update them all at once, and go back to how a pack was before any change
+Download a file on CurseForge by hand if you like, and Phoenix puts it in your pack
+Some authors only allow downloads on CurseForge itself. Phoenix opens the page, puts the file in your pack, and then deletes it from Downloads
+Play opens the pack in the official Minecraft Launcher

@@ -176,7 +176,7 @@ fn fits(size: u64, room: Option<(u64, u64)>) -> Result<(), String> {
     }
 }
 /// Moves a folder to the Recycle Bin. Windows asks by itself should it ever have to delete instead.
-fn to_bin(dir: &Path) -> Result<(), String> {
+pub fn to_bin(dir: &Path) -> Result<(), String> {
     use windows_sys::Win32::UI::Shell::{SHFileOperationW, FOF_ALLOWUNDO, FOF_NOCONFIRMATION, FOF_NOERRORUI, FOF_WANTNUKEWARNING, FO_DELETE, SHFILEOPSTRUCTW};
     let from: Vec<u16> = dir.to_string_lossy().encode_utf16().chain([0, 0]).collect();
     // wildcards would mean other folders too
@@ -222,7 +222,7 @@ fn saves(dir: &Path) -> Vec<String> {
 // ---- Xbox
 
 /// The full name Windows has for an app, from the family name in its start link.
-fn package(launch: &str) -> Option<String> {
+pub fn package(launch: &str) -> Option<String> {
     let family = launch.strip_prefix("shell:appsFolder\\")?.split('!').next()?.to_string();
     crate::mode::com(move || {
         use windows::Management::Deployment::PackageManager;
@@ -264,6 +264,7 @@ fn way(g: &Game, games: &[Game], roots: &[String]) -> Way {
             }
             dir.map(Way::Bin).unwrap_or_else(Way::No)
         }
+        "Minecraft" => Way::No("Open your packs to remove one of them.".into()),
         _ => Way::No("Phoenix doesn't know how to remove this one.".into()),
     }
 }

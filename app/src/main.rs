@@ -1,6 +1,7 @@
 #![cfg_attr(not(test), windows_subsystem = "windows")]
 mod album;
 mod clock;
+mod craft;
 mod deeds;
 mod edge;
 mod gone;
@@ -268,7 +269,12 @@ fn scan_now(app: AppHandle) {
         let st = app.state::<Store>();
         let _ = app.emit("changed", ());
         let s = st.data.lock().unwrap().settings.clone();
-        let found = scan::all(&s);
+        let mut found = scan::all(&s);
+        if let Some(g) = craft::home_game(&app) {
+            // its launcher only opens the packs, so it isn't a second game
+            found.retain(|g| !matches!(g.title.as_str(), "Minecraft Launcher" | "Minecraft: Java Edition"));
+            found.push(g);
+        }
         {
             let mut d = st.data.lock().unwrap();
             let old = std::mem::take(&mut d.games);
@@ -501,6 +507,8 @@ fn play_clock(app: AppHandle) {
     let mut procs = clock::Procs::default();
     // a game that ran during an update goes on where it was, and one that was closed meanwhile ends like any other
     let mut runs: HashMap<String, Run> = st.data.lock().unwrap().open.iter().map(|(id, (start, secs))| (id.clone(), Run { clock: clock::Clock::from(*secs), start: *start, gone: 0, moded: true, ran: Default::default() })).collect();
+    let mut javas = HashMap::new();
+    let mut pack = craft::left(&app, runs.contains_key(craft::MINE));
     let mut last = Instant::now();
     let mut n = 0u32;
     // open only while a game runs: None wasn't tried yet
@@ -528,6 +536,12 @@ fn play_clock(app: AppHandle) {
                 s.0 |= *pid == front;
                 s.1.push(*pid);
             }
+        }
+        for (pid, id) in craft::find_running(&app, &list, &mut javas) {
+            let s = seen.entry(craft::MINE).or_default();
+            s.0 |= pid == front;
+            s.1.push(pid);
+            pack = Some(id);
         }
         // the game in front is the one to show, otherwise the one started last
         let mut now: Option<((bool, i64, String), Now)> = None;
@@ -576,6 +590,9 @@ fn play_clock(app: AppHandle) {
                 return true;
             }
             close_session(&mut st.data.lock().unwrap(), id, r.start, r.clock.secs as u64, unix() - r.gone as i64, r.ran.sum());
+            if let Some(p) = pack.take_if(|_| id == craft::MINE) {
+                craft::keep_time(&app, &p, r.start, r.clock.secs as u64);
+            }
             mode_off(&app, id.clone());
             st.edge.held.lock().unwrap().take_if(|h| h == id);
             ended = true;
@@ -593,6 +610,9 @@ fn play_clock(app: AppHandle) {
         if !runs.is_empty() {
             st.data.lock().unwrap().open = runs.iter().map(|(k, r)| (k.clone(), (r.start, r.clock.secs as u64))).collect();
             if n % 60 == 0 {
+                if let (Some(r), Some(p)) = (runs.get(craft::MINE), &pack) {
+                    craft::during(&app, p, r.start, r.clock.secs as u64);
+                }
                 st.save();
             }
         }
@@ -671,6 +691,10 @@ fn launch(app: AppHandle, st: State<Store>, id: String) -> Result<(), String> {
     let g = st.data.lock().unwrap().games.iter().find(|g| g.id == id).cloned().ok_or("That game isn't in the list any more.")?;
     if g.src == "Your own" && !g.installed {
         return Err("The game's file is gone. Add it again to fix this.".into());
+    }
+    if g.src == "Minecraft" {
+        edge::goto(app.clone(), st, "packs".into());
+        return Ok(());
     }
     if g.launch.is_empty() && g.src != "Riot" {
         return Err("This one isn't on this PC.".into());
@@ -1072,7 +1096,7 @@ fn open_window(app: &AppHandle) -> tauri::Result<tauri::WebviewWindow> {
 fn main() {
     tauri::Builder::default()
         .plugin(tauri_plugin_single_instance::init(|app, args, _| if args.iter().any(|a| a == "--quit") { quit(app) } else { show(app) }))
-        .invoke_handler(tauri::generate_handler![snapshot, voice::sounded, live::friend, rescan, launch, open_store, patch, set_settings, details, search, match_game, pick_exe, pick_dir, default_dirs, add_game, win, link, link_cancel, unlink, sync, track, open_tracker, page, edit, remove, open_url, edge::edge_state, edge::edge_peek, edge::hold, edge::goto, edge::goto_take, album, album_hide, album_reset, album_show, deeds, mode_info, marks, live::friends, live::places, live::sky, live::power, guide::guide_pick, guide::guide_open, guide::guide_out, update_check, update_now, perf_state, perf_allow, specs::specs, pulse::pulse, near::alike, near::firsts, near::fits, gone::leave_plan, gone::leave, gone::leave_stop, gone::leave_folder])
+        .invoke_handler(tauri::generate_handler![snapshot, voice::sounded, live::friend, rescan, launch, open_store, patch, set_settings, details, search, match_game, pick_exe, pick_dir, default_dirs, add_game, win, link, link_cancel, unlink, sync, track, open_tracker, page, edit, remove, open_url, edge::edge_state, edge::edge_peek, edge::hold, edge::goto, edge::goto_take, album, album_hide, album_reset, album_show, deeds, mode_info, marks, live::friends, live::places, live::sky, live::power, guide::guide_pick, guide::guide_open, guide::guide_out, update_check, update_now, perf_state, perf_allow, specs::specs, pulse::pulse, near::alike, near::firsts, near::fits, gone::leave_plan, gone::leave, gone::leave_stop, gone::leave_folder, craft::craft_state, craft::craft_stop, craft::craft_home, craft::craft_copy, craft::craft_versions, craft::craft_counts, craft::craft_new, craft::craft_mods, craft::craft_look, craft::craft_search, craft::craft_about, craft::craft_about_file, craft::craft_plan, craft::craft_install, craft::craft_update, craft::craft_switch, craft::craft_drop, craft::craft_points, craft::craft_back, craft::craft_play, craft::craft_open, craft::craft_tune, craft::craft_folder, craft::craft_forget, craft::craft_pack, craft::craft_file, craft::hand::craft_wait, craft::hand::craft_wait_stop, craft::sign::craft_sign_in, craft::sign::craft_sign_stop, craft::sign::craft_sign_page, craft::sign::craft_sign_out, craft::sign::craft_way])
         .register_asynchronous_uri_scheme_protocol("shot", |ctx, req, to| {
             let p = req.uri().path();
             let (kind, key) = (p.chars().nth(1).unwrap_or('f'), p.rsplit('/').next().unwrap_or("").to_string());
@@ -1107,6 +1131,7 @@ fn main() {
                 data.facts = 3;
                 data.infos.values_mut().for_each(|x| x.0 = 0);
             }
+            app.manage(craft::Shop::open(&dir));
             let (ask, asked) = std::sync::mpsc::channel();
             let key = tracker::load_key(&file);
             let cache = if std::env::var_os("PHOENIX_DATA").is_some() { dir.join("shots") } else { app.path().app_local_data_dir()?.join("shots") };
@@ -1116,7 +1141,7 @@ fn main() {
             let wanted = std::sync::Arc::new(Mutex::new(wanted));
             for _ in 0..3 {
                 let (h, w, c) = (app.handle().clone(), wanted.clone(), cache.clone());
-                std::thread::spawn(move || album::serve(|| w.lock().unwrap().recv().ok(), |kind, k| if kind == 'g' { guide::picture(&h.state::<Store>(), k) } else { picture(&h.state::<Store>(), k) }, &c));
+                std::thread::spawn(move || album::serve(|| w.lock().unwrap().recv().ok(), |kind, k| if kind == 'g' { guide::picture(&h.state::<Store>(), k) } else if kind == 'm' { craft::picture(&h, k) } else { picture(&h.state::<Store>(), k) }, &c));
             }
 
             if !std::env::args().any(|a| a == "--quiet") {

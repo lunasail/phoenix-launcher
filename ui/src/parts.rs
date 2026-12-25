@@ -234,6 +234,7 @@ pub fn Act(g: Memo<shared::Game>, #[prop(default = "Activate")] word: &'static s
         }),
         (_, true, true) => ("play", "Starting…".into()),
         (_, true, false) => ("down", "Opening Steam…".into()),
+        (_, _, true) if g.with(|g| g.src == "Minecraft") => ("play", "Open packs".into()),
         (_, _, true) if word == "quest" => ("play", if g.with(|g| g.minutes()) > 0 { "Continue quest" } else { "Begin quest" }.into()),
         (_, _, true) => ("play", word.into()),
         _ if far() => ("book", "See it on your tracker".into()),
