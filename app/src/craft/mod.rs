@@ -634,10 +634,10 @@ pub fn craft_versions() -> Result<Vec<String>, String> {
 }
 /// How many mods each loader has for a version of the game, on both sites.
 #[tauri::command(async)]
-pub fn craft_counts(mc: String) -> Vec<Count> {
-    let mut l: Vec<(&str, bool, Option<u64>)> = LOADERS.iter().flat_map(|n| [(*n, false, None), (*n, true, None)]).collect();
-    each(&mut l, 8, |x| x.2 = if !x.1 { rinth::count(&mc, x.0).ok() } else if curse::ready() { curse::count(&mc, x.0).ok() } else { None });
-    l.chunks(2).map(|c| Count { loader: c[0].0.into(), mr: c[0].2, cf: c[1].2 }).collect()
+pub fn craft_counts(mc: String, quick: bool) -> Vec<Count> {
+    let mut l: Vec<(&str, bool, Option<(u64, bool)>)> = LOADERS.iter().flat_map(|n| [(*n, false, None), (*n, true, None)]).collect();
+    each(&mut l, 8, |x| x.2 = if !x.1 { rinth::count(&mc, x.0).ok().map(|n| (n, false)) } else if curse::ready() { curse::count(&mc, x.0, quick).ok() } else { None });
+    l.chunks(2).map(|c| Count { loader: c[0].0.into(), mr: c[0].2.map(|n| n.0), cf: c[1].2.map(|n| n.0), rough: c[1].2.is_some_and(|n| n.1) }).collect()
 }
 #[tauri::command(async)]
 pub fn craft_new(app: AppHandle, st: State<crate::Store>, name: String, mc: String, loader: String) -> Result<Got, String> {
@@ -667,7 +667,9 @@ pub fn craft_look(app: AppHandle, shop: State<Shop>, id: String) -> Result<Vec<M
 pub fn craft_search(shop: State<Shop>, id: String, src: String, kind: String, text: String, sort: String, cat: String, mc: String, loader: String, skip: (usize, usize)) -> Result<Hits, String> {
     let p = if kind == "modpack" { Pack { mc, loader, ..Default::default() } } else { shop.pack(&id)? };
     let kind = ["mod", "modpack", "resourcepack", "shader"].into_iter().find(|k| *k == kind).unwrap_or("mod");
-    let sort = ["relevance", "downloads", "newest", "updated"].into_iter().find(|k| *k == sort).unwrap_or("relevance");
+    // some only one of the sites has
+    let own: &[&str] = match src.as_str() { "mr" => &["follows"], "cf" => &["featured", "popular"], _ => &[] };
+    let sort = ["relevance", "downloads", "newest", "updated"].iter().chain(own).copied().find(|k| *k == sort).unwrap_or("relevance");
     if src == "cf" && !curse::ready() {
         return Err(curse::KEYLESS.into());
     }

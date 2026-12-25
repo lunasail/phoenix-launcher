@@ -151,6 +151,8 @@ pub struct Count {
     pub loader: String,
     pub mr: Option<u64>,
     pub cf: Option<u64>,
+    /// CurseForge's number is worked out, or only the most it shows
+    pub rough: bool,
 }
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Hits {

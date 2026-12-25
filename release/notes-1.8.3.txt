@@ -1,0 +1,3 @@
+When you make your own pack, CurseForge's mod counts no longer stop at 10,000. Above 20,000 the number is an estimate
+Sort CurseForge by Featured or Popularity, and Modrinth by Most followed. Each site has its own ways to sort
+Newest and Last updated use the right dates for CurseForge

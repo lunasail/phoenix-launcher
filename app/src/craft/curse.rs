@@ -131,9 +131,10 @@ fn pack_category(c: &str) -> Result<Option<u64>, String> {
     lock(&ALL).iter().find(|x| x.0.starts_with(name)).map(|x| Some(x.1)).ok_or("CurseForge doesn't sort its packs this way, so only Modrinth's are here.".into())
 }
 pub fn search(p: &Pack, kind: &str, text: &str, sort: &str, cat: &str, skip: usize) -> Result<Hits, String> {
-    let when = if sort == "newest" { "dateReleased" } else { "dateModified" };
-    // its own numbers: most downloads, last updated, newest, best match, most popular
-    let sort = match sort { "downloads" => 6, "updated" => 3, "newest" => 11, _ if !text.trim().is_empty() => 13, _ => 2 };
+    // the dates it really sorts by
+    let when = if sort == "newest" { "dateCreated" } else { "dateReleased" };
+    // its own numbers: featured, most popular, most downloads, last updated, newest, best match
+    let sort = match sort { "featured" => 1, "popular" => 2, "downloads" => 6, "updated" => 3, "newest" => 11, _ if !text.trim().is_empty() => 13, _ => 2 };
     let class = match kind { "resourcepack" => 12, "shader" => 6552, "modpack" => PACKS, _ => 6 };
     if kind == "modpack" && p.mc.is_empty() && !p.loader.is_empty() {
         return Err("CurseForge can only look for a loader together with a Minecraft version. Pick a version to see its packs too.".into());
@@ -158,11 +159,83 @@ pub fn search(p: &Pack, kind: &str, text: &str, sort: &str, cat: &str, skip: usi
     // it never shows more than the first 10,000
     Ok(Hits { cf: v["pagination"]["totalCount"].as_u64().unwrap_or(0).min(10_000), list: list(&v).map(|m| Hit { at: date(&s(&m[when])), on: if kind == "modpack" { runs_on(p, m) } else { String::new() }, ..hit(m) }).collect(), ..Default::default() })
 }
-/// How many mods there are for a version of the game and a loader. It stops counting at 10,000.
-pub fn count(mc: &str, loader: &str) -> Result<u64, String> {
+/// CurseForge stops counting here, and shows nothing beyond it.
+const CAP: usize = 10_000;
+/// How many it gives at once
+const PAGE: usize = 50;
+/// Large kinds of mods, to work out how many there are in all
+const LARGE: [u32; 10] = [434, 424, 411, 412, 419, 406, 425, 435, 421, 423];
+
+/// How many mods there are for a version of the game and a loader, and whether that is only roughly so.
+/// CurseForge stops at 10,000. Up to twice that they are counted from both ends, beyond that worked out. `quick` leaves it at 10,000.
+pub fn count(mc: &str, loader: &str, quick: bool) -> Result<(u64, bool), String> {
+    static DONE: LazyLock<Mutex<HashMap<(String, u32), (u64, bool)>>> = LazyLock::new(Default::default);
     let l = kind_of(loader).ok_or("No loader.")?;
-    let v = ask("/mods/search", &[("gameId", MINECRAFT.to_string()), ("classId", "6".into()), ("gameVersion", mc.into()), ("modLoaderType", l.to_string()), ("pageSize", "1".into())], None)?;
-    v["pagination"]["totalCount"].as_u64().map(|n| n.min(10_000)).ok_or("CurseForge sent something Phoenix couldn't read.".into())
+    let at = (mc.to_string(), l);
+    if let Some(n) = lock(&DONE).get(&at) {
+        return Ok(*n);
+    }
+    let look = |more: &[(&'static str, String)]| {
+        let mut q = vec![("gameId", MINECRAFT.to_string()), ("classId", "6".into()), ("gameVersion", mc.to_string()), ("modLoaderType", l.to_string())];
+        q.extend_from_slice(more);
+        ask("/mods/search", &q, None)
+    };
+    let total = |more: &[(&'static str, String)]| look(more)?["pagination"]["totalCount"].as_u64().ok_or("CurseForge sent something Phoenix couldn't read.".to_string());
+    // by the day they were made, which never changes
+    let page = |new: bool, skip: usize| look(&[("sortField", "11".into()), ("sortOrder", if new { "desc" } else { "asc" }.into()), ("index", skip.to_string()), ("pageSize", PAGE.to_string())]);
+    let one = ("pageSize", "1".to_string());
+    let n = total(std::slice::from_ref(&one))?;
+    let n = if n < CAP as u64 {
+        (n, false)
+    } else if quick {
+        return Ok((CAP as u64, true));
+    } else {
+        let ends = meet(CAP, |new, skip| Ok(list(&page(new, skip)?).map(|m| (m["id"].as_u64().unwrap_or(0), date(&s(&m["dateCreated"])))).collect()));
+        match ends {
+            Ok(Some(n)) => (n as u64, false),
+            // more than both ends reach
+            Ok(None) => {
+                let mut kinds = LARGE.map(|c| (c, None));
+                super::each(&mut kinds, 5, |x| x.1 = total(&[one.clone(), ("categoryId", x.0.to_string())]).ok());
+                let mut some = [500, 3000, 5500, 8000, 9900].map(|i| [(true, i, None), (false, i, None)]).concat();
+                super::each(&mut some, 5, |x| x.2 = page(x.0, x.1).ok());
+                let kinds: Vec<(u32, u64)> = kinds.into_iter().filter_map(|(c, n)| Some((c, n.filter(|n| *n < CAP as u64)?))).collect();
+                let seen: Vec<Vec<u32>> = some.iter().filter_map(|x| x.2.as_ref()).flat_map(list).map(|m| m["categories"].as_array().into_iter().flatten().filter_map(|c| c["id"].as_u64()).map(|c| c as u32).collect()).collect();
+                match guess(&kinds, &seen) {
+                    Some(n) => (n.max(2 * CAP as u64), true),
+                    None => return Ok((CAP as u64, true)),
+                }
+            }
+            // not kept, so the next look can do better
+            Err(_) => return Ok((CAP as u64, true)),
+        }
+    };
+    lock(&DONE).insert(at, n);
+    Ok(n)
+}
+/// Counts more than a list shows: the last one reachable from the old end is looked up from the new end.
+/// `page` gives numbers and dates, from the newest or the oldest on. None when the two ends don't meet.
+fn meet(cap: usize, page: impl Fn(bool, usize) -> Result<Vec<(u64, i64)>, String>) -> Result<Option<usize>, String> {
+    let last = page(false, cap - PAGE)?.pop().ok_or("The list ended early.")?;
+    // most often the ends are too far apart, which one look at the farthest page tells
+    if page(true, cap - PAGE)?.last().is_some_and(|x| x.1 > last.1) {
+        return Ok(None);
+    }
+    let (mut a, mut b) = (0, cap / PAGE);
+    while a < b {
+        let mid = (a + b) / 2;
+        let l = page(true, mid * PAGE)?;
+        if let Some(i) = l.iter().position(|x| x.0 == last.0) {
+            return Ok(Some(cap + mid * PAGE + i));
+        }
+        if l.last().is_some_and(|x| x.1 >= last.1) { a = mid + 1 } else { b = mid }
+    }
+    if a == cap / PAGE { Ok(None) } else { Err("The list changed meanwhile.".into()) }
+}
+/// How many there are in all, from how many each kind has and how often those kinds turn up in a sample.
+fn guess(kinds: &[(u32, u64)], seen: &[Vec<u32>]) -> Option<u64> {
+    let hits = seen.iter().flatten().filter(|c| kinds.iter().any(|k| k.0 == **c)).count();
+    (seen.len() >= 200 && hits >= 100).then(|| kinds.iter().map(|k| k.1).sum::<u64>() * seen.len() as u64 / hits as u64)
 }
 /// Every version of a finished pack, or only those for one version of the game and one loader.
 pub fn pack_versions(pid: &str, mc: &str, loader: &str) -> Result<Vec<Ver>, String> {
@@ -392,6 +465,18 @@ mod tests {
         for u in ["https://forgecdn.net.evil.example/a", "http://edge.forgecdn.net/a", "https://evil.example/.forgecdn.net", "https://a@evil.forgecdn.net/", "https://.forgecdn.net/a", "https://edge.forgecdn.net:81/a"] {
             assert!(!cdn(u), "{u}");
         }
+    }
+    #[test]
+    fn counts_past_the_end_of_the_list() {
+        // three made in the same second each time
+        let run = |n: usize| meet(1000, |new, skip| Ok((0..n).map(|i| if new { n - 1 - i } else { i }).skip(skip).take(PAGE).map(|i| (i as u64 + 1, i as i64 / 3)).collect()));
+        for n in [1000, 1001, 1049, 1050, 1500, 1951, 1999] {
+            assert_eq!(run(n), Ok(Some(n)), "{n}");
+        }
+        assert_eq!((run(2001), run(9000)), (Ok(None), Ok(None)));
+        // every mod is of kind 1, every other one of kind 2 as well; 3 isn't counted
+        let seen: Vec<Vec<u32>> = (0..400).map(|i| if i % 2 == 0 { vec![1, 2, 3] } else { vec![1] }).collect();
+        assert_eq!((guess(&[(1, 8000), (2, 4000)], &seen), guess(&[], &seen), guess(&[(1, 5)], &[])), (Some(8000), None, None));
     }
     #[test]
     fn fingerprints_skip_spaces() {

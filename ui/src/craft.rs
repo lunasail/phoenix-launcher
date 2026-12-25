@@ -569,6 +569,17 @@ const CATS: [(&str, &str); 11] = [("", "All"), ("optimization", "Speed"), ("tech
 /// The kinds of finished packs, by Modrinth's words.
 const FEELS: [(&str, &str); 10] = [("", "All"), ("adventure", "Adventure"), ("technology", "Tech"), ("magic", "Magic"), ("quests", "Quests"), ("combat", "Fights"), ("challenging", "Hard"), ("lightweight", "Light"), ("kitchen-sink", "Huge"), ("multiplayer", "With friends")];
 const SORTS: [(&str, &str); 4] = [("relevance", "Best match"), ("downloads", "Most downloads"), ("updated", "Last updated"), ("newest", "Newest")];
+/// The ways to sort a site has. With both, only what both can do.
+fn sorts(src: &str) -> Vec<(String, String)> {
+    let mut l = words(&SORTS);
+    let own: &[(&str, &str)] = match src { "mr" => &[("follows", "Most followed")], "cf" => &[("featured", "Featured"), ("popular", "Popularity")], _ => &[] };
+    l.splice(1..1, words(own));
+    l
+}
+/// CurseForge's number of mods. It stops at 10,000, and beyond 20,000 Phoenix can only work it out.
+fn cf_count(n: u64, rough: bool) -> String {
+    match (n, rough) { (10_000, true) => "10,000+".into(), (n, true) => format!("about {}", commas((n + 500) / 1000 * 1000)), _ => commas(n) }
+}
 fn words(l: &[(&str, &str)]) -> Vec<(String, String)> {
     l.iter().map(|(a, b)| (a.to_string(), b.to_string())).collect()
 }
@@ -585,7 +596,9 @@ fn Search(#[prop(into)] kind: Signal<String>, #[prop(into)] src: Signal<String>,
     let hits = RwSignal::new(None::<Result<Hits, String>>);
     let turn = StoredValue::new(0u32);
     let more = RwSignal::new(false);
-    let sort = RwSignal::new("relevance".to_string());
+    let want = RwSignal::new("relevance".to_string());
+    // what was chosen stays in mind while a site that can't do it is shown
+    let sort = Memo::new(move |_| want.with(|w| src.with(|s| sorts(s).into_iter().find(|x| x.0 == *w))).map_or("relevance".to_string(), |x| x.0));
     let load = move |skip: (usize, usize), wait: u64| {
         // without words nothing matches better than the rest, so the most downloaded come first
         let by = sort.with_untracked(|s| if s == "relevance" && q.with_untracked(|q| q.trim().is_empty()) { "downloads".into() } else { s.clone() });
@@ -627,10 +640,10 @@ fn Search(#[prop(into)] kind: Signal<String>, #[prop(into)] src: Signal<String>,
         load((0, 0), 0)
     });
     let ready = move || kind.with(|k| k == "modpack");
-    let found = move |h: &Hits| match (h.total, h.cf) { (a, 0) if src.with(|s| s != "cf") => format!("{} on Modrinth", commas(a)), (0, b) => format!("{} on CurseForge", commas(b)), (a, b) => format!("{} on Modrinth, {} on CurseForge", commas(a), commas(b)) };
+    let found = move |h: &Hits| match (h.total, h.cf) { (a, 0) if src.with(|s| s != "cf") => format!("{} on Modrinth", commas(a)), (0, b) => format!("{} on CurseForge", cf_count(b, b >= 10_000)), (a, b) => format!("{} on Modrinth, {} on CurseForge", commas(a), cf_count(b, b >= 10_000)) };
     view! {
         <div class="mc-q"><label class="qse"><span class="ico" inner_html=svg("find")></span><input type="search" placeholder=hint aria-label=hint spellcheck="false" prop:value=move || q.get() on:input=move |e| { q.set(event_target_value(&e)); load((0, 0), 280) } /></label>
-            <div class="mc-dds">{children.map(|c| c())}<Choose label="Sort by" items=Signal::derive(|| words(&SORTS)) at=sort pick=Callback::new(move |s| sort.set(s)) /></div>
+            <div class="mc-dds">{children.map(|c| c())}<Choose label="Sort by" items=Signal::derive(move || src.with(|s| sorts(s))) at=sort pick=Callback::new(move |s| want.set(s)) /></div>
             <small>{move || match hits.get() { Some(Ok(h)) => format!("{}{}", found(&h), if ready() { String::new() } else { d.pack().map(|p| format!(" for {}", p.kind())).unwrap_or_default() }), None => "Searching…".into(), _ => String::new() }}</small></div>
         {move || match hits.get() {
             None => ().into_any(),
@@ -957,17 +970,22 @@ fn New(which: Memo<Option<Which>>) -> impl IntoView {
         }
         counts.update(|x| drop(x.insert(v.clone(), vec![])));
         let v2 = v.clone();
-        ask::<Vec<Count>>(c, "craft_counts", json!({ "mc": v }), move |l| {
+        ask::<Vec<Count>>(c, "craft_counts", json!({ "mc": v, "quick": true }), move |l| {
             // the loader with the most mods is a good first guess
             if pick.with_untracked(|p| p.0.is_empty()) && v2 == "1.21.1" {
                 if let Some(b) = l.iter().max_by_key(|x| x.mr.unwrap_or(0) + x.cf.unwrap_or(0)) {
                     pick.set((v2.clone(), b.loader.clone()))
                 }
             }
+            // the real numbers take a few seconds more
+            if l.iter().any(|x| x.rough) {
+                let v = v2.clone();
+                ask::<Vec<Count>>(c, "craft_counts", json!({ "mc": v2, "quick": false }), move |l| counts.update(|x| drop(x.insert(v, l))));
+            }
             counts.update(|x| drop(x.insert(v2, l)))
         });
     });
-    let bar = |n: Option<u64>, most: u64, cf: bool| n.map(|n| view! { <i class:mccf=cf style:width=format!("{:.1}%", (n as f64 / most as f64 * 100.0).max(1.0))></i><em>{if cf && n >= 10_000 { "10,000+".into() } else { commas(n) }}</em> });
+    let bar = |n: Option<u64>, most: u64, cf: bool, rough: bool| n.map(|n| view! { <i class:mccf=cf style:width=format!("{:.1}%", (n as f64 / most as f64 * 100.0).max(1.0))></i><em>{cf_count(n, rough)}</em> });
     let left = move || if way.get() == 1 {
         view! { {move || curse.get().then(|| chips("Where to look", "mc-c", &SITES, src))}{chips("Kind of pack", "mc-c small", &FEELS, feel)}
             <Search kind=Signal::derive(|| "modpack".to_string()) src=src cat=feel hint="Search ready packs" act=ready>
@@ -979,8 +997,8 @@ fn New(which: Memo<Option<Which>>) -> impl IntoView {
             {move || { let most = counts.with(|x| x.values().flatten().flat_map(|x| [x.mr, x.cf]).flatten().max().unwrap_or(1)).max(1); rows.get().into_iter().map(|v| {
                 let l = counts.with(|x| x.get(&v).cloned().unwrap_or_default());
                 view! { <div class="mc-vr"><b>{v.clone()}</b><div class="mc-vb">{if l.is_empty() { view! { <p>"Counting…"</p> }.into_any() } else { l.into_iter().filter(|x| x.mr != Some(0) || x.cf.is_some_and(|n| n > 0)).map(|x| { let n = x.loader; let (a, b) = ((v.clone(), n.clone()), (v.clone(), n.clone()));
-                    let say = [("Modrinth", x.mr), ("CurseForge", x.cf)].into_iter().filter_map(|(s, k)| Some(format!("{} on {s}", commas(k?)))).collect::<Vec<_>>().join(", ");
-                    view! { <button title=say.clone() aria-label=format!("{v}, {n}: {say}") aria-pressed=move || pick.with(|p| *p == a).to_string() on:click=move |_| pick.set(b.clone())><span>{n.clone()}</span><span class="mc-bs">{bar(x.mr, most, false)}{bar(x.cf, most, true)}{(x.mr.is_none() && x.cf.is_none()).then_some("Couldn't be counted")}</span></button> } }).collect_view().into_any() }}
+                    let say = [("Modrinth", x.mr, false), ("CurseForge", x.cf, x.rough)].into_iter().filter_map(|(s, k, r)| Some(format!("{} on {s}", cf_count(k?, r)))).collect::<Vec<_>>().join(", ");
+                    view! { <button title=say.clone() aria-label=format!("{v}, {n}: {say}") aria-pressed=move || pick.with(|p| *p == a).to_string() on:click=move |_| pick.set(b.clone())><span>{n.clone()}</span><span class="mc-bs">{bar(x.mr, most, false, false)}{bar(x.cf, most, true, x.rough)}{(x.mr.is_none() && x.cf.is_none()).then_some("Couldn't be counted")}</span></button> } }).collect_view().into_any() }}
                     {let (a, b) = ((v.clone(), String::new()), (v.clone(), String::new())); view! { <button aria-pressed=move || pick.with(|p| *p == a).to_string() on:click=move |_| pick.set(b.clone())><span>"No mods"</span><span></span></button> }}</div></div> }
             }).collect_view() }}
             <Choose label="Another version" wall=true flow=true items=versions at=other pick=Callback::new(move |v: String| { pick.set((v.clone(), String::new())); other.set(v) }) /> }.into_any()
@@ -1021,6 +1039,13 @@ fn Prism() -> impl IntoView {
 mod tests {
     use super::*;
 
+    #[test]
+    fn each_site_sorts_its_own_way() {
+        let has = |s: &str, k: &str| sorts(s).iter().any(|x| x.0 == k);
+        assert!(has("cf", "featured") && has("cf", "popular") && !has("cf", "follows") && has("mr", "follows") && !has("mr", "popular"));
+        assert!(sorts("").len() == 4 && sorts("cf")[0].0 == "relevance");
+        assert_eq!([cf_count(10_000, true), cf_count(39_347, true), cf_count(15_210, false)], ["10,000+", "about 39,000", "15,210"]);
+    }
     #[test]
     fn packs_on_the_tree_keep_apart() {
         for n in 1..=15 {
