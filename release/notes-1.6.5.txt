@@ -1,0 +1,1 @@
+Star signs in the Skill Tree have a soft dark shadow behind them, so they are easier to spot.

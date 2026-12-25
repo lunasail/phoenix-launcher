@@ -1,0 +1,2 @@
+Uninstall games from Phoenix: at the end of a game's own options. It tells you what will happen before anything does.
+Your play time, score and notes stay when a game is uninstalled.

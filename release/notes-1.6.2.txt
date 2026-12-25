@@ -1,0 +1,1 @@
+Phoenix's sounds show up as Phoenix, with its own icon, in Windows' volume mixer.

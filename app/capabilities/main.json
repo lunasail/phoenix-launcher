@@ -1,0 +1,6 @@
+{
+  "identifier": "main",
+  "description": "What the launcher window and the Edge strip may do",
+  "windows": ["main", "edge"],
+  "permissions": ["core:default", "core:window:allow-start-dragging", "core:window:allow-internal-toggle-maximize"]
+}

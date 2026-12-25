@@ -1,0 +1,1 @@
+No more window frame around the Edge strip

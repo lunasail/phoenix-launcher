@@ -1,0 +1,9 @@
+Pick the branch of a game yourself, or make a branch of your own.
+Series in order, and games of yours that feel like the one you look at.
+Live games show their servers, resets, seasons and the patches since you last played.
+Star pictures for your series, your tree growing up again, and you against the critics.
+See whether a driver or patch made a game smoother, and which part holds back your planned games.
+A message when a download is done, games pinned to the Edge strip, and Game mode now unfolds smoothly.
+League of Legends and other games outside Steam have a description now.
+The Edge strip no longer flickers when the mouse leaves it.
+Zooming and dragging in the Skill Tree is much smoother.

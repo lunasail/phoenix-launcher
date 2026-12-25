@@ -1,0 +1,11 @@
+[workspace]
+members = ["shared", "app", "ui", "setup", "release"]
+default-members = ["app"]
+resolver = "2"
+
+[profile.release]
+opt-level = "s"
+lto = "thin"
+codegen-units = 4
+strip = true
+panic = "abort"

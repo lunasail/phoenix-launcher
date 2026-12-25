@@ -1,0 +1,2 @@
+Hold the passport with the mouse and drag it. It rolls on when you let go.
+Atlas, the calendar, Add a game and Settings moved from the middle of the Skill Tree to the window bar, each with its own little movement.

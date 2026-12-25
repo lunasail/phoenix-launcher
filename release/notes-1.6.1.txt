@@ -1,0 +1,1 @@
+The library in the Quest Log can be held and dragged with the mouse, like the passport.

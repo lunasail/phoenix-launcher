@@ -1,0 +1,4 @@
+A filter on the Skill Tree: take games off it that aren't installed, planned, finished and more
+Ready to play leaves only the games you can start right now
+No more window frame around the Edge strip
+Every game in your tracker has its place on the tree and in Atlas

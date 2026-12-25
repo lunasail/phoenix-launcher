@@ -1,0 +1,3 @@
+Friends have a page of their own: who is playing what, who is online, and everybody else. You can search it, write to a friend or open their Steam profile.
+League of Legends, VALORANT and other Riot games show their own icon instead of Riot's.
+The web graph on a game's card is gone. Your score and the critics' score are two rings now, with a line on how many players recommend the game. Click your ring to score it.
