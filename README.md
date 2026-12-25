@@ -87,3 +87,9 @@ Tests: `cargo test -p phoenix-launcher` for the Windows side. `ui/src/layout.rs`
 - The Edge strip hides while something fills the main screen. After a minute tucked away with Phoenix closed, its page is dropped and Windows draws the thin line, so only the clock stays in memory.
 - With "Keep running when closed" off, closing the main window ends the app even though the strip is a window too.
 
+
+## Licence
+
+Copyright (C) 2026 lunasail. Phoenix is free software under the GNU General Public License, version 3 only: see [LICENSE](LICENSE). You may use, study, share and change it, and versions you hand out must stay under the same licence, with their source code. It comes without any warranty.
+
+Game names, logos and artwork belong to their owners. Phoenix is not made or approved by any of the stores or games it works with.
