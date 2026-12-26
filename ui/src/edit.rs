@@ -1,5 +1,6 @@
 //! Changing a game: your own side of it, and everything the tracker website can edit.
-use crate::card::{game, Tracked};
+use crate::card::game;
+use crate::join::Loose;
 use crate::parts::*;
 use crate::util::*;
 use crate::{api, ctx, Panel};
@@ -210,7 +211,7 @@ pub fn Edit() -> impl IntoView {
                     }}
                 </div>
             })}
-            {move || (!tracked()).then(|| view! { <Tracked g=g /> })}
+            {move || (!tracked()).then(|| view! { <Loose g=g /> })}
         }
     };
 
@@ -331,7 +332,7 @@ pub fn Edit() -> impl IntoView {
             return view! { <div class="cdi">{yours()}</div> }.into_any();
         }
         if !tracked() {
-            return view! { <div class="cdi"><p class="lead">"Names, art, dates and the rest are kept in your tracker."</p><Tracked g=g />{(!linked.get()).then(|| view! { <button class="btn" on:click=move |_| c.open(Panel::Settings)>"Link your tracker in Settings"</button> })}</div> }.into_any();
+            return view! { <div class="cdi"><p class="lead">"Names, art, dates and the rest are kept in your tracker."</p><Loose g=g />{(!linked.get()).then(|| view! { <button class="btn" on:click=move |_| c.open(Panel::Settings)>"Link your tracker in Settings"</button> })}</div> }.into_any();
         }
         match state.get() {
             (0, _) => view! { <div class="skel"><i></i><i></i><i></i><i></i></div> }.into_any(),

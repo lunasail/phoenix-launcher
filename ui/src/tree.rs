@@ -147,6 +147,27 @@ fn power(p: &Plan, id: &str) -> Option<(String, &'static str)> {
 
 type Pos = Rc<RefCell<HashMap<String, (f64, f64)>>>;
 
+/// One moment of a branch opening from `dx, dy` away, with a little overshoot.
+fn opening(e: &web_sys::SvgElement, dx: f64, dy: f64, t: f64) {
+    let u = t - 1.0;
+    let b = 1.0 + 2.2 * u * u * u + 1.2 * u * u;
+    let s = e.style();
+    if t >= 1.0 {
+        let _ = (s.remove_property("transform"), s.remove_property("opacity"));
+    } else {
+        let _ = s.set_property("transform", &format!("translate({:.1}px,{:.1}px) scale({:.3})", dx * (1.0 - b), dy * (1.0 - b), 0.2 + 0.8 * b));
+        let _ = s.set_property("opacity", &format!("{:.2}", (t * 3.0).min(1.0)));
+    }
+}
+/// Every drawn element of one kind, by the name it carries.
+fn named(root: &Element, what: &str, attr: &str) -> HashMap<String, Element> {
+    let l = root.query_selector_all(what).unwrap();
+    (0..l.length()).filter_map(|i| l.get(i)?.dyn_into::<Element>().ok()).filter_map(|e| Some((e.get_attribute(attr)?, e))).collect()
+}
+fn put(e: &Element, x: f64, y: f64) {
+    let _ = e.set_attribute("transform", &format!("translate({x:.1} {y:.1})"));
+}
+
 #[component]
 pub fn Tree() -> impl IntoView {
     let c = ctx();
@@ -154,6 +175,8 @@ pub fn Tree() -> impl IntoView {
     let foc = RwSignal::new(None::<String>);
     let plan_ = RwSignal::new(Plan::default());
     let drawn = RwSignal::new(Plan::default());
+    // where the lines run while only a part of the tree is moving
+    let flow = RwSignal::new(None::<Plan>);
     let phase = RwSignal::new("mv");
     // the star sign that is open, and the one under the pointer
     let gaze = RwSignal::new(None::<String>);
@@ -162,6 +185,7 @@ pub fn Tree() -> impl IntoView {
     let svg = NodeRef::<leptos::svg::Svg>::new();
     let cam: Rc<RefCell<Option<Camera>>> = Default::default();
     let pos: Pos = Default::default();
+    let hub_at: Pos = Default::default();
     let run = Rc::new(Cell::new(0u32));
 
     // who is on the tree: everything installed, then the tracker's, then the most played of the rest
@@ -237,13 +261,14 @@ pub fn Tree() -> impl IntoView {
 
     // old branches fold in, games glide round the centre on arcs, new branches open, then the lines draw
     let regroup = {
-        let (pos, run, fit) = (pos.clone(), run.clone(), fit.clone());
+        let (pos, hub_at, run, fit) = (pos.clone(), hub_at.clone(), run.clone(), fit.clone());
         move |next: Plan, fly: bool| {
+            flow.set(None);
             let me = run.get() + 1;
             run.set(me);
             let first = plan_.with_untracked(|p| p.nodes.is_empty());
             phase.set("mv");
-            let (pos, run, fit) = (pos.clone(), run.clone(), fit.clone());
+            let (pos, hub_at, run, fit) = (pos.clone(), hub_at.clone(), run.clone(), fit.clone());
             let go = move || {
                 if run.get() != me {
                     return;
@@ -259,10 +284,15 @@ pub fn Tree() -> impl IntoView {
                     let Some(root) = svg.get_untracked() else { return };
                     let root: &Element = root.unchecked_ref();
                     let polar = |x: f64, y: f64| (y.atan2(x / X), (x / X).hypot(y));
-                    let found: HashMap<String, Element> = {
-                        let l = root.query_selector_all(".nd").unwrap();
-                        (0..l.length()).filter_map(|i| l.get(i)?.dyn_into::<Element>().ok()).filter_map(|e| Some((e.get_attribute("data-id")?, e))).collect()
-                    };
+                    let found = named(root, ".nd", "data-id");
+                    let brs = named(root, ".br", "data-key");
+                    hub_at.borrow_mut().clear();
+                    for b in &next.brs {
+                        if let Some(e) = brs.get(&b.key) {
+                            put(e, b.x, b.y);
+                        }
+                        hub_at.borrow_mut().insert(b.key.clone(), (b.x, b.y));
+                    }
                     // new branches open from the centre with a little overshoot, one after the other
                     let hubs: Vec<(web_sys::SvgElement, f64, f64, f64)> = {
                         let l = root.query_selector_all(".bri").unwrap();
@@ -277,16 +307,7 @@ pub fn Tree() -> impl IntoView {
                     };
                     let open = move |p: f64| {
                         for (e, dx, dy, wait) in &hubs {
-                            let t = ((p - wait) / 0.7).clamp(0.0, 1.0);
-                            let u = t - 1.0;
-                            let b = 1.0 + 2.2 * u * u * u + 1.2 * u * u;
-                            let s = e.style();
-                            if t >= 1.0 {
-                                let _ = (s.remove_property("transform"), s.remove_property("opacity"));
-                            } else {
-                                let _ = s.set_property("transform", &format!("translate({:.1}px,{:.1}px) scale({:.3})", dx * (1.0 - b), dy * (1.0 - b), 0.2 + 0.8 * b));
-                                let _ = s.set_property("opacity", &format!("{:.2}", (t * 3.0).min(1.0)));
-                            }
+                            opening(e, *dx, *dy, ((p - wait) / 0.7).clamp(0.0, 1.0));
                         }
                     };
                     open(0.0);
@@ -322,7 +343,7 @@ pub fn Tree() -> impl IntoView {
                                     let (ang, r) = (a.0 + turn * t, a.1 + (r1 - a.1) * t + (std::f64::consts::PI * t).sin() * 26.0);
                                     (ang.cos() * r * X, ang.sin() * r)
                                 };
-                                let _ = e.set_attribute("transform", &format!("translate({x:.1} {y:.1})"));
+                                put(e, x, y);
                                 at.insert(id.clone(), (x, y));
                             }
                         },
@@ -362,6 +383,78 @@ pub fn Tree() -> impl IntoView {
         }
     };
 
+    // in the same grouping only what gets another place moves, everything else stays and can be clicked
+    let shift = {
+        let (pos, hub_at, run, fit) = (pos.clone(), hub_at.clone(), run.clone(), fit.clone());
+        move |next: Plan, fly: bool| {
+            let me = run.get() + 1;
+            run.set(me);
+            let old: HashMap<String, String> = plan_.with_untracked(|p| p.nodes.iter().map(|n| (n.id.clone(), p.brs[n.b].key.clone())).collect());
+            let hop: HashSet<String> = next.nodes.iter().filter(|n| old.get(&n.id).is_some_and(|k| *k != next.brs[n.b].key)).map(|n| n.id.clone()).collect();
+            let (games, hubs) = (pos.borrow().clone(), {
+                let mut h = hub_at.borrow_mut();
+                h.retain(|k, _| next.brs.iter().any(|b| b.key == *k));
+                h.clone()
+            });
+            flow.set(Some(partway(&next, &games, &hubs, &hop, 0.0)));
+            plan_.set(next.clone());
+            if foc.with_untracked(|f| f.as_ref().is_some_and(|k| !next.brs.iter().any(|b| b.key == *k))) {
+                foc.set(None);
+            }
+            phase.set("part");
+            if fly {
+                gaze.set(None);
+                foc.set(None);
+                fit(&next, None);
+            }
+            let (pos, hub_at, run) = (pos.clone(), hub_at.clone(), run.clone());
+            request_animation_frame(move || {
+                let Some(root) = svg.get_untracked() else { return };
+                let root: &Element = root.unchecked_ref();
+                let (found, brs) = (named(root, ".nd", "data-id"), named(root, ".br", "data-key"));
+                let fresh: Vec<_> = next.brs.iter().filter(|b| !hubs.contains_key(&b.key)).filter_map(|b| Some((brs.get(&b.key)?.query_selector(".bri").ok()??.dyn_into::<web_sys::SvgElement>().ok()?, -b.x, -b.y))).collect();
+                let (run2, end) = (run.clone(), next.clone());
+                let step = {
+                    let (hub_at, next) = (hub_at.clone(), next.clone());
+                    move |t: f64| {
+                        if run.get() != me {
+                            return;
+                        }
+                        let p = partway(&next, &games, &hubs, &hop, smooth(t));
+                        for (e, dx, dy) in &fresh {
+                            opening(e, *dx, *dy, t);
+                        }
+                        let (mut at, mut hub_at) = (pos.borrow_mut(), hub_at.borrow_mut());
+                        for n in &p.nodes {
+                            if at.insert(n.id.clone(), (n.x, n.y)) != Some((n.x, n.y)) || t == 0.0 {
+                                if let Some(e) = found.get(&n.id) {
+                                    put(e, n.x, n.y);
+                                }
+                            }
+                        }
+                        for b in p.brs.iter().filter(|b| hubs.contains_key(&b.key)) {
+                            if let Some(e) = brs.get(&b.key) {
+                                put(e, b.x, b.y);
+                            }
+                            hub_at.insert(b.key.clone(), (b.x, b.y));
+                        }
+                        drop((at, hub_at));
+                        flow.set(Some(p));
+                    }
+                };
+                step(0.0);
+                tween(750.0, step, move || {
+                    if run2.get() == me {
+                        hub_at.borrow_mut().extend(end.brs.iter().map(|b| (b.key.clone(), (b.x, b.y))));
+                        drawn.set(end);
+                        flow.set(None);
+                        phase.set("");
+                    }
+                });
+            });
+        }
+    };
+
     Effect::new({
         let (cam, fit, run) = (cam.clone(), fit.clone(), run.clone());
         move |old: Option<(usize, usize)>| {
@@ -387,15 +480,24 @@ pub fn Tree() -> impl IntoView {
             let m = mode.get();
             let p = items.with(|i| grow(i, m));
             let sig = (m, p.nodes.len());
+            // not while the tree is still unfolding
+            let whole = plan_.with_untracked(|o| o.nodes.is_empty()) || old.is_none_or(|o| o.0 != m) || phase.get_untracked().starts_with("mv");
+            let p = if whole { p } else { plan_.with_untracked(|o| settle(o, p)) };
             if p.nodes.is_empty() {
                 // the filter can take everything off, which also calls off a move that is still going on
                 run.set(run.get() + 1);
+                flow.set(None);
                 plan_.set(Plan::default());
                 drawn.set(Plan::default());
                 foc.set(None);
                 gaze.set(None);
             } else if plan_.with_untracked(|o| *o != p) {
-                regroup(p, old != Some(sig))
+                if whole {
+                    regroup(p, old != Some(sig))
+                } else {
+                    // the view only moves along when the tree got clearly bigger or smaller
+                    shift(p, old.is_some_and(|o| o.1.abs_diff(sig.1) > 2))
+                }
             }
             sig
         }
@@ -573,7 +675,7 @@ pub fn Tree() -> impl IntoView {
     };
     let line = Memo::new(move |_| {
         let id = c.sel.get();
-        drawn.with(|p| power(p, &id))
+        flow.with(|f| match f { Some(p) => power(p, &id), None => drawn.with(|p| power(p, &id)) })
     });
     let total = move || c.snap.with(|s| commas(s.games.iter().map(|g| g.minutes()).sum::<u64>() / 60));
     let stars: String = (0..90).map(|i: i32| format!(r##"<circle class="st" style="--d:{}s" cx="{}" cy="{}" r="{}" fill="#fff" opacity="{:.2}"/>"##, i % 9, (i as f64 * 337.7 % 3000.0 - 1500.0) as i32, (i as f64 * 191.3 % 2000.0 - 1000.0) as i32, if i % 7 == 0 { 2.2 } else { 1.2 }, 0.12 + (i % 5) as f64 * 0.07)).collect();
@@ -615,13 +717,15 @@ pub fn Tree() -> impl IntoView {
                 <rect class="tgr" x="-9000" y="-9000" width="18000" height="18000"></rect>
                 <g inner_html=format!(r##"<defs><radialGradient id="tgl"><stop offset="0" style="stop-color:var(--hu,#5f7bff)" stop-opacity=".35"/><stop offset="1" style="stop-color:var(--hu,#5f7bff)" stop-opacity="0"/></radialGradient><radialGradient id="shade"><stop offset="0" stop-opacity=".88"/><stop offset=".45" stop-opacity=".78"/><stop offset=".72" stop-opacity=".4"/><stop offset="1" stop-opacity="0"/></radialGradient></defs>{stars}<circle r="360" fill="url(#tgl)"/><g class="wheel"><circle r="112" fill="none" stroke="var(--hu,#f3d27a)" stroke-opacity=".3" stroke-dasharray="2 9" stroke-width="3"/></g>"##)></g>
                 <g class="kln">{move || pics.get().into_iter().filter_map(|(k, p, g)| Some((sky::thread(g?, p, k.done), k.name))).map(|(s, n)| view! { <g class="kl1" class:hot=move || glance.with(|g| g.as_ref() == Some(&n)) inner_html=s></g> }).collect_view()}</g>
-                <g class="ted" inner_html=move || foc.with(|f| drawn.with(|p| edges(p, f.as_deref(), &there)))></g>
+                <g class="ted" inner_html=move || foc.with(|f| flow.with(|w| match w { Some(p) => edges(p, f.as_deref(), &there), None => drawn.with(|p| edges(p, f.as_deref(), &there)) }))></g>
                 <g class="cons">{move || pics.get().into_iter().enumerate().map(|(i, (k, (x, y), _))| view! {
                     <g class="cst" class:deep=sky::DEEP class:me={ let n = k.name.clone(); move || gaze.with(|g| g.as_ref() == Some(&n)) } class:dn=k.done tabindex="0" role="button" aria-label=format!("{}, {}", k.name, k.sub) transform=format!("translate({x:.0} {y:.0}) scale({:.2})", small.get_untracked()) style=format!("--n:{i}") on:pointerenter={ let n = k.name.clone(); move |_| glance.set(Some(n.clone())) } on:pointerleave=move |_| glance.set(None) on:focus={ let n = k.name.clone(); move |_| glance.set(Some(n.clone())) } on:blur=move |_| glance.set(None) on:click={ let n = k.name.clone(); move |_| if !dragged.get_value() { open(n.clone()) } } on:keydown=enter({ let n = k.name.clone(); Box::new(move || open(n.clone())) })><g class="ni" inner_html=sky::draw(&k)></g></g>
                 }).collect_view()}</g>
                 <path class="tpw" fill="none" stroke-width="5" stroke-linecap="round" stroke-dasharray="3 16" d=move || line.get().map(|l| l.0).unwrap_or_default() stroke=move || line.get().map(|l| l.1).unwrap_or("none")></path>
                 <g>
-                    <For each=move || plan_.with(|p| p.brs.clone()) key=|b| format!("{}{:.0}{:.0}", b.key, b.x, b.y) children=move |b| {
+                    <For each=move || plan_.with(|p| p.brs.clone()) key=|b| b.key.clone() children=move |b| {
+                        let k = b.key.clone();
+                        let spot = Memo::new(move |_| plan_.with(|p| p.brs.iter().find(|x| x.key == k).map(|x| (x.x, x.y))).unwrap_or((b.x, b.y)));
                         let col = color(&b.key);
                         let (k1, k2, k3) = (b.key.clone(), b.key.clone(), b.key.clone());
                         let toggle = move |k: &String| {
@@ -637,9 +741,9 @@ pub fn Tree() -> impl IntoView {
                             format!("{} 100", d * 100 / n.max(1))
                         };
                         view! {
-                            <g class="br" class:yet=move || yet.get() class:in=move || foc.with(|f| f.as_ref() == Some(&k1)) tabindex="0" role="button" aria-label=format!("{} branch", b.key) transform=format!("translate({:.1} {:.1})", b.x, b.y)
+                            <g class="br" class:yet=move || yet.get() class:in=move || foc.with(|f| f.as_ref() == Some(&k1)) tabindex="0" role="button" data-key=b.key.clone() aria-label=format!("{} branch", b.key) transform=move || { let (x, y) = spot.get(); format!("translate({x:.1} {y:.1})") }
                                 on:click=move |_| if !dragged.get_value() { toggle(&k2) } on:keydown=enter(Box::new(move || toggle(&k3)))>
-                                <g class="bri" style=format!("--dx:{:.0}px;--dy:{:.0}px;--i:{}", -b.x, -b.y, hash(&b.key) % 6)>
+                                <g class="bri" style:--dx=move || format!("{:.0}px", -spot.get().0) style:--dy=move || format!("{:.0}px", -spot.get().1) style:--i=(hash(&b.key) % 6).to_string()>
                                     <g class="ni">
                                         <circle r="27" fill="#0d1122" stroke=col stroke-opacity=".3" stroke-width="5"></circle>
                                         <circle r="27" fill="none" stroke=col stroke-width="5" pathLength="100" stroke-dasharray=ring transform="rotate(-90)"></circle>

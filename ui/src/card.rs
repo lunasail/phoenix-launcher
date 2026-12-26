@@ -118,7 +118,6 @@ pub fn Mine(g: Memo<Game>) -> impl IntoView {
                 <button class="chip" aria-pressed=move || g.with(|g| g.status == v).to_string() on:click=move |_| put(id(), Patch { status: Some(v.into()), ..Default::default() })>{t}</button>
             }).collect_view() }}
         </div>
-        <Tracked g=g />
         <Lane g=g />
         <Pin g=g />
         <ModeBox g=g />
@@ -127,24 +126,6 @@ pub fn Mine(g: Memo<Game>) -> impl IntoView {
         <IdlePick own=true at=Signal::derive(move || g.with(|g| g.idle.map(|i| i as i32).unwrap_or(-1))) set=Callback::new(move |v| put(id(), Patch { idle: Some(v), ..Default::default() })) />
         <crate::gone::Uninstall g=g />
     }
-}
-
-/// Whether the game is in the tracker, and the button that puts it there.
-#[component]
-pub fn Tracked(g: Memo<Game>) -> impl IntoView {
-    let c = ctx();
-    let on = Memo::new(move |_| c.linked());
-    let there = Memo::new(move |_| g.with(|g| g.site > 0));
-    let add = move |_| c.join.set(Some(g.with_untracked(|g| g.id.clone())));
-    let open = move |_| api::send("open_tracker", api::Id { id: g.with_untracked(|g| g.id.clone()) });
-    move || on.get().then(|| view! {
-        <h5>"Your tracker"</h5>
-        {if there.get() {
-            view! { <button class="btn wide" on:click=open><span class="ico" inner_html=svg("check")></span>"In your tracker, open its page"</button> }.into_any()
-        } else {
-            view! { <button class="btn wide" on:click=add><span class="ico" inner_html=svg("add")></span>"Add to your tracker"</button> }.into_any()
-        }}
-    })
 }
 
 #[component]
@@ -472,7 +453,7 @@ pub fn Study() -> impl IntoView {
                 <button class="btn" on:click=move |_| c.open(Panel::Edit)><span class="ico" inner_html=svg("note")></span>"Edit"</button>
                 <button class="btn" node_ref=close on:click=move |_| c.panel.set(Panel::None)><span class="ico" inner_html=svg("back")></span>"Back to the tree"</button>
             </header>
-            <div class="cdc">{move || { let t = at.get(); let (d, x) = (det.get(), ext.get()); view! { <div class="cdi">{topic(t, g, d, x)}</div> } }}</div>
+            <div class="cdc"><crate::join::Loose g=g />{move || { let t = at.get(); let (d, x) = (det.get(), ext.get()); view! { <div class="cdi">{topic(t, g, d, x)}</div> } }}</div>
             <footer>
                 <Act g=g />
                 <button class="btn" on:click=move |_| step(n - 1)><span class="ico" inner_html=svg("chevL")></span>"Previous"</button>

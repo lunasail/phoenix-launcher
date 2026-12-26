@@ -32,14 +32,17 @@ pub fn tag(c: Ctx, g: &Game) -> Option<impl IntoView + use<>> {
     c.loose(g).then(|| view! { <span class="ico jt" title=WORDS role="img" aria-label=WORDS inner_html=svg("loose")></span> })
 }
 
-/// A line on the game's own page, with the button that asks.
+/// The line at the top of a game's own page: it opens the game in the tracker, or asks how to add it.
 #[component]
 pub fn Loose(g: Memo<Game>) -> impl IntoView {
     let c = ctx();
-    let on = Memo::new(move |_| g.with(|g| c.loose(g)));
-    move || on.get().then(|| view! {
+    // nothing without a tracker, then whether the game is in it
+    let there = Memo::new(move |_| g.with(|g| (!g.id.is_empty() && c.linked()).then_some(g.site > 0)));
+    move || there.get().map(|there| if there { view! {
+        <button class="jl in" on:click=move |_| api::send("open_tracker", api::Id { id: g.with_untracked(|g| g.id.clone()) })><span class="ico" inner_html=svg("check")></span><span>"Open in your tracker"</span><span class="ico" inner_html=svg("chevR")></span></button>
+    }.into_any() } else { view! {
         <div class="jl"><span class="ico" inner_html=svg("loose")></span><span>{WORDS}</span><button class="btn" on:click=move |_| c.join.set(Some(g.with_untracked(|g| g.id.clone())))>"Add it"</button></div>
-    })
+    }.into_any() })
 }
 
 /// What Phoenix would pick for how far the player is.

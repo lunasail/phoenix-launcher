@@ -1,0 +1,2 @@
+When a game changes its progress, only that game moves on the Skill Tree, everything else stays put and clickable
+Games in your tracker have a button at the top that opens them there

@@ -1,4 +1,5 @@
 //! Where every game sits on the tree. Pure maths, so it can be tested without a window.
+use std::collections::{HashMap, HashSet};
 use std::f64::consts::{PI, TAU};
 
 /// The tree is wider than tall, like the window.
@@ -150,6 +151,82 @@ pub fn plan(items: &[Item], order: &[&str]) -> Plan {
     out
 }
 
+/// When a few games change branch and the branches stay, every other game keeps its place: only
+/// those few get a free spot close to where `next` wants them. Anything bigger is laid out anew.
+pub fn settle(old: &Plan, next: Plan) -> Plan {
+    let same = old.brs.len() == next.brs.len() && old.brs.iter().zip(&next.brs).all(|(a, b)| a.key == b.key && (a.x - b.x).hypot(a.y - b.y) < 0.5);
+    let was: HashMap<&str, &Node> = old.nodes.iter().map(|n| (n.id.as_str(), n)).collect();
+    let stays = |n: &Node| was.get(n.id.as_str()).is_some_and(|o| o.b == n.b);
+    if !same || next.nodes.iter().filter(|n| !stays(n)).count() > 6 {
+        return next;
+    }
+    let now: HashMap<&str, &Node> = next.nodes.iter().map(|n| (n.id.as_str(), n)).collect();
+    let kept = |i: usize| now.get(old.nodes[i].id.as_str()).filter(|n| n.b == old.nodes[i].b);
+    // the line of a game goes to the nearest one before it that is still there
+    let mut to = vec![None; old.nodes.len()];
+    let mut out = Plan { nodes: vec![], brs: old.brs.clone() };
+    for (i, o) in old.nodes.iter().enumerate() {
+        if let Some(n) = kept(i) {
+            to[i] = Some(out.nodes.len());
+            out.nodes.push(Node { on: n.on, ..o.clone() });
+        }
+    }
+    for i in (0..old.nodes.len()).filter(|i| to[*i].is_some()) {
+        let mut p = old.nodes[i].p;
+        while let Some(q) = p.filter(|q| to[*q].is_none()) {
+            p = old.nodes[q].p;
+        }
+        out.nodes[to[i].unwrap()].p = p.and_then(|q| to[q]);
+    }
+    let hub = out.brs.first().map(|b| (b.x / X).hypot(b.y)).unwrap_or(0.0);
+    for n in next.nodes.iter().filter(|n| !stays(n)) {
+        let free = |x: f64, y: f64| (x / X).hypot(y) > hub && out.nodes.iter().all(|o| ((o.x - x) / 2.05).hypot(o.y - y) >= 80.0) && out.brs.iter().all(|b| ((b.x - x) / 1.4).hypot(b.y - y) >= 72.0);
+        let spots = (0..90).flat_map(|r| (0..if r == 0 { 1 } else { 24 }).map(move |a| (r as f64 * 12.0, a as f64 / 24.0 * TAU)));
+        let Some((x, y)) = spots.map(|(r, a)| (n.x + a.cos() * r * X, n.y + a.sin() * r)).find(|s| free(s.0, s.1)) else { return next };
+        let b = &out.brs[n.b];
+        let far = |x: f64, y: f64| (x - b.x).hypot(y - b.y);
+        let p = (0..out.nodes.len()).filter(|i| { let o = &out.nodes[*i]; o.b == n.b && far(o.x, o.y) < far(x, y) - 30.0 }).min_by(|i, j| {
+            let d = |i: usize| (out.nodes[i].x - x).hypot(out.nodes[i].y - y);
+            d(*i).total_cmp(&d(*j))
+        });
+        // straight to the skill when no game of the branch is on the way
+        let p = p.filter(|i| (out.nodes[*i].x - x).hypot(out.nodes[*i].y - y) < far(x, y));
+        out.nodes.push(Node { x, y, p, ..n.clone() });
+    }
+    out
+}
+
+pub type Spots = HashMap<String, (f64, f64)>;
+
+/// The tree on its way to `next`, `t` from 0 to 1. What keeps its place stands still the whole time,
+/// games in `hop` go to another branch and swing out a little on the way.
+pub fn partway(next: &Plan, games: &Spots, hubs: &Spots, hop: &HashSet<String>, t: f64) -> Plan {
+    let mut p = next.clone();
+    if t >= 1.0 {
+        return p;
+    }
+    let polar = |x: f64, y: f64| (y.atan2(x / X), (x / X).hypot(y));
+    let step = |from: Option<&(f64, f64)>, to: (f64, f64), out: f64| {
+        let b = polar(to.0, to.1);
+        let a = match from {
+            Some(f) if (f.0 - to.0).hypot(f.1 - to.1) < 0.5 => return to,
+            Some(f) => polar(f.0, f.1),
+            None => (b.0, 40.0),
+        };
+        let turn = (b.0 - a.0 + PI).rem_euclid(TAU) - PI;
+        let (ang, r) = (a.0 + turn * t, a.1 + (b.1 - a.1) * t + (PI * t).sin() * out);
+        (ang.cos() * r * X, ang.sin() * r)
+    };
+    for n in &mut p.nodes {
+        (n.x, n.y) = step(games.get(&n.id), (n.x, n.y), if hop.contains(&n.id) { 26.0 } else { 0.0 });
+    }
+    // a new branch opens where it belongs
+    for b in &mut p.brs {
+        (b.x, b.y) = step(Some(hubs.get(&b.key).unwrap_or(&(b.x, b.y))), (b.x, b.y), 0.0);
+    }
+    p
+}
+
 /// Centre and width that show everything in `pts`, in a view `w` by `h`.
 pub fn frame(pts: impl Iterator<Item = (f64, f64)>, w: f64, h: f64) -> (f64, f64, f64) {
     let (mut x0, mut x1, mut y0, mut y1) = (f64::MAX, f64::MIN, f64::MAX, f64::MIN);
@@ -238,6 +315,37 @@ mod tests {
                 assert!(q < i && p.nodes[q].b == n.b);
             }
         }
+    }
+
+    #[test]
+    fn a_game_that_changes_branch_leaves_the_others_alone() {
+        let keys = ["a", "b", "c", "d", "e", "f", "g"];
+        let mut l = items(70, &keys);
+        let old = plan(&l, &keys);
+        let i = l.iter().position(|i| i.key == "a").unwrap();
+        l[i].key = "b".into();
+        let new = settle(&old, plan(&l, &keys));
+        assert_eq!(new, settle(&new, plan(&l, &keys)));
+        let games: Spots = old.nodes.iter().map(|n| (n.id.clone(), (n.x, n.y))).collect();
+        let hubs: Spots = old.brs.iter().map(|b| (b.key.clone(), (b.x, b.y))).collect();
+        let hop = HashSet::from([l[i].id.clone()]);
+        let half = partway(&new, &games, &hubs, &hop, 0.5);
+        assert!(half.brs.iter().all(|b| hubs[&b.key] == (b.x, b.y)));
+        let still = half.nodes.iter().filter(|n| { let o = games[&n.id]; (o.0 - n.x).hypot(o.1 - n.y) < 0.5 }).count();
+        assert_eq!(still, 69);
+        for (i, a) in new.nodes.iter().enumerate() {
+            assert!(new.nodes[i + 1..].iter().all(|b| ((a.x - b.x) / 2.05).hypot(a.y - b.y) > 62.0));
+            // the lines still lead to the skill
+            let (mut p, mut steps) = (a.p, 0);
+            while let Some(q) = p {
+                assert!(new.nodes[q].b == a.b && steps < 70);
+                (p, steps) = (new.nodes[q].p, steps + 1);
+            }
+        }
+        assert_ne!((half.nodes.iter().find(|n| n.id == l[i].id).map(|n| (n.x, n.y))).unwrap(), games[&l[i].id]);
+        assert_eq!(partway(&new, &games, &hubs, &hop, 1.0), new);
+        let start = partway(&new, &games, &hubs, &hop, 0.0);
+        assert!(start.nodes.iter().all(|n| { let o = games[&n.id]; (o.0 - n.x).hypot(o.1 - n.y) < 0.6 }));
     }
 
     #[test]
