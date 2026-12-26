@@ -224,6 +224,14 @@ pub fn blend(a: Vec<Hit>, b: Vec<Hit>, more: (bool, bool), sort: &str, packs: bo
     l.into_iter().for_each(|h| fold(&mut out, h, packs));
     (out, na, nb)
 }
+/// The kinds of mods to look for: Modrinth's word, what the button says, and whether only CurseForge has it.
+pub const CATS: [(&str, &str, bool); 19] = [("optimization", "Speed", false), ("technology", "Tech", false), ("magic", "Magic", false), ("adventure", "Adventure", false), ("worldgen", "Worlds", false), ("food", "Food", false), ("mobs", "Mobs", false), ("equipment", "Gear", false), ("storage", "Storage", false), ("transportation", "Travel", false), ("decoration", "Looks", false), ("utility", "Handy", false), ("structures", "Structures", true), ("dimensions", "Dimensions", true), ("farming", "Farming", true), ("redstone", "Redstone", true), ("create", "For Create", true), ("maps", "Maps", true), ("horror", "Horror", true)];
+/// The same for finished packs.
+pub const FEELS: [(&str, &str, bool); 19] = [("adventure", "Adventure", false), ("technology", "Tech", false), ("magic", "Magic", false), ("quests", "Quests", false), ("combat", "Fights", false), ("challenging", "Hard", false), ("lightweight", "Light", false), ("kitchen-sink", "Huge", false), ("multiplayer", "With friends", false), ("expert", "Expert", true), ("skyblock", "Skyblock", true), ("horror", "Horror", true), ("vanilla", "Vanilla+", true), ("sci-fi", "Sci-fi", true), ("exploration", "Exploring", true), ("mini-game", "Mini games", true), ("map-based", "Map based", true), ("ftb", "By FTB", true), ("rlcraft", "RLCraft", true)];
+/// The chosen kinds Modrinth doesn't have, as the buttons say them.
+pub fn only_curse(packs: bool, cats: &[String]) -> Vec<&'static str> {
+    if packs { FEELS } else { CATS }.into_iter().filter(|k| k.2 && cats.iter().any(|c| c == k.0)).map(|k| k.1).collect()
+}
 /// A piece of the author's text.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Run {

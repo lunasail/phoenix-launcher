@@ -664,7 +664,7 @@ pub fn craft_look(app: AppHandle, shop: State<Shop>, id: String) -> Result<Vec<M
 /// `mc` and `loader` only matter for finished packs. Mods always fit the pack they are for.
 #[tauri::command(async)]
 #[allow(clippy::too_many_arguments)]
-pub fn craft_search(shop: State<Shop>, id: String, src: String, kind: String, text: String, sort: String, cat: String, mc: String, loader: String, skip: (usize, usize)) -> Result<Hits, String> {
+pub fn craft_search(shop: State<Shop>, id: String, src: String, kind: String, text: String, sort: String, cats: Vec<String>, mc: String, loader: String, skip: (usize, usize)) -> Result<Hits, String> {
     let p = if kind == "modpack" { Pack { mc, loader, ..Default::default() } } else { shop.pack(&id)? };
     let kind = ["mod", "modpack", "resourcepack", "shader"].into_iter().find(|k| *k == kind).unwrap_or("mod");
     // some only one of the sites has
@@ -678,11 +678,13 @@ pub fn craft_search(shop: State<Shop>, id: String, src: String, kind: String, te
     let (a, b) = match src.as_str() { "mr" => (true, false), "cf" => (false, true), _ => (true, curse::ready()) };
     let b = b && skip.1 < LAST;
     let (a, b) = std::thread::scope(|t| {
-        let x = t.spawn(|| a.then(|| rinth::search(&p, kind, &text, sort, &cat, skip.0)));
-        let y = b.then(|| curse::search(&p, kind, &text, sort, &cat, skip.1));
+        let x = t.spawn(|| a.then(|| rinth::search(&p, kind, &text, sort, &cats, skip.0)));
+        let y = b.then(|| curse::search(&p, kind, &text, sort, &cats, skip.1));
         (x.join().unwrap_or(None), y)
     });
     let (a, b, note) = match (a, b) {
+        // Modrinth never had these, so what CurseForge says matters
+        (Some(Err(_)), Some(Err(e))) if !only_curse(kind == "modpack", &cats).is_empty() => return Err(e),
         (Some(Err(e)), None | Some(Err(_))) | (None, Some(Err(e))) => return Err(e),
         (Some(Err(e)), Some(Ok(b))) => (Hits::default(), b, e),
         (Some(Ok(a)), Some(Err(e))) => (a, Hits::default(), e),

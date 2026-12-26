@@ -564,10 +564,6 @@ fn Play() -> impl IntoView {
 
 const KINDS: [(&str, &str); 3] = [("mod", "Mods"), ("resourcepack", "Texture packs"), ("shader", "Shaders")];
 const SITES: [(&str, &str); 3] = [("", "Both sites"), ("mr", "Modrinth"), ("cf", "CurseForge")];
-const CATS: [(&str, &str); 11] = [("", "All"), ("optimization", "Speed"), ("technology", "Tech"), ("magic", "Magic"), ("worldgen", "Worlds"), ("food", "Food"), ("mobs", "Mobs"), ("storage", "Storage"), ("transportation", "Travel"), ("decoration", "Looks"), ("utility", "Handy")];
-
-/// The kinds of finished packs, by Modrinth's words.
-const FEELS: [(&str, &str); 10] = [("", "All"), ("adventure", "Adventure"), ("technology", "Tech"), ("magic", "Magic"), ("quests", "Quests"), ("combat", "Fights"), ("challenging", "Hard"), ("lightweight", "Light"), ("kitchen-sink", "Huge"), ("multiplayer", "With friends")];
 const SORTS: [(&str, &str); 4] = [("relevance", "Best match"), ("downloads", "Most downloads"), ("updated", "Last updated"), ("newest", "Newest")];
 /// The ways to sort a site has. With both, only what both can do.
 fn sorts(src: &str) -> Vec<(String, String)> {
@@ -588,9 +584,20 @@ fn chips(label: &'static str, cls: &'static str, l: &'static [(&'static str, &'s
     view! { <div class=cls role="group" aria-label=label>{l.iter().map(|(k, n)| view! { <button class="chip" class:mcmr=*k == "mr" class:mccf=*k == "cf" aria-pressed=move || at.with(|x| x == k).to_string() on:click=move |_| at.set(k.to_string())>{*n}</button> }).collect_view()}</div> }
 }
 
+/// As many of them as wanted. `cf` says whether the ones only CurseForge has are there too.
+fn picks(label: &'static str, l: &'static [(&'static str, &'static str, bool)], at: RwSignal<Vec<String>>, cf: Signal<bool>) -> impl IntoView {
+    let on = kinds(l, at, cf);
+    view! { <div class="mc-c small" role="group" aria-label=label title="Choose as many as you like. You see what fits all of them"><button class="chip" aria-pressed=move || on.with(|x| x.is_empty()).to_string() on:click=move |_| at.set(vec![])>"All"</button>
+        {move || l.iter().filter(|k| !k.2 || cf.get()).map(|(k, n, own)| view! { <button class="chip" class:mccf=*own title=own.then_some("Only on CurseForge") aria-pressed=move || on.with(|x| x.iter().any(|x| x == k)).to_string() on:click=move |_| at.update(|x| if let Some(i) = x.iter().position(|x| x == k) { x.remove(i); } else { x.push(k.to_string()) })>{*n}</button> }).collect_view()}</div> }
+}
+/// The chosen ones that count. The rest stay in mind while a site without them is shown.
+fn kinds(l: &'static [(&'static str, &'static str, bool)], at: RwSignal<Vec<String>>, cf: Signal<bool>) -> Memo<Vec<String>> {
+    Memo::new(move |_| { let cf = cf.get(); at.with(|x| x.iter().filter(|x| cf || !l.iter().any(|k| k.2 && k.0 == **x)).cloned().collect()) })
+}
+
 /// A search box with endless results, for mods and for ready packs.
 #[component]
-fn Search(#[prop(into)] kind: Signal<String>, #[prop(into)] src: Signal<String>, #[prop(into)] cat: Signal<String>, #[prop(optional)] children: Option<Children>, hint: &'static str, act: fn(Ctx, Desk, Hit) -> AnyView) -> impl IntoView {
+fn Search(#[prop(into)] kind: Signal<String>, #[prop(into)] src: Signal<String>, #[prop(into)] cat: Signal<Vec<String>>, #[prop(optional)] children: Option<Children>, hint: &'static str, act: fn(Ctx, Desk, Hit) -> AnyView) -> impl IntoView {
     let (c, d) = (ctx(), desk());
     let q = RwSignal::new(String::new());
     let hits = RwSignal::new(None::<Result<Hits, String>>);
@@ -606,7 +613,7 @@ fn Search(#[prop(into)] kind: Signal<String>, #[prop(into)] src: Signal<String>,
         let packs = kind.with_untracked(|k| k == "modpack");
         let first = skip == (0, 0);
         let n = turn.try_update_value(|t| { *t += 1; *t }).unwrap_or(0);
-        let a = json!({ "id": d.id(), "src": src.get_untracked(), "kind": kind.get_untracked(), "text": q.get_untracked(), "sort": by, "cat": cat.get_untracked(), "mc": mc, "loader": loader, "skip": skip });
+        let a = json!({ "id": d.id(), "src": src.get_untracked(), "kind": kind.get_untracked(), "text": q.get_untracked(), "sort": by, "cats": cat.get_untracked(), "mc": mc, "loader": loader, "skip": skip });
         more.set(!first);
         set_timeout(move || {
             if turn.try_get_value() != Some(n) {
@@ -648,7 +655,7 @@ fn Search(#[prop(into)] kind: Signal<String>, #[prop(into)] src: Signal<String>,
         {move || match hits.get() {
             None => ().into_any(),
             Some(Err(e)) => view! { <div class="mc-say bad">{e}<button class="lk" on:click=move |_| load((0, 0), 0)>"Try again"</button></div> }.into_any(),
-            Some(Ok(h)) if h.list.is_empty() => view! { {(!h.note.is_empty()).then(|| view! { <div class="mc-say">{h.note.clone()}</div> })}<p>{if ready() { "Nothing fits. Try fewer words, or fewer filters." } else { "Nothing fits. Try fewer words." }}</p> }.into_any(),
+            Some(Ok(h)) if h.list.is_empty() => view! { {(!h.note.is_empty()).then(|| view! { <div class="mc-say">{h.note.clone()}</div> })}<p>"Nothing fits. Try fewer words, or fewer filters."</p> }.into_any(),
             Some(Ok(h)) => {
                 let n = h.next;
                 view! {
@@ -674,12 +681,13 @@ fn add(_: Ctx, d: Desk, h: Hit) -> AnyView {
 fn Find() -> impl IntoView {
     let (c, d) = (ctx(), desk());
     let kind = RwSignal::new("mod".to_string());
-    let cat = RwSignal::new(String::new());
+    let cat = RwSignal::new(Vec::<String>::new());
     let bare = move || d.pack().is_some_and(|p| p.loader.is_empty());
     let src = RwSignal::new(String::new());
     let hand = RwSignal::new(false);
     let curse = Memo::new(move |_| d.data.with(|x| x.as_ref().is_some_and(|x| x.curse)));
-    let top = move || view! { <div class="mc-c two"><div role="group" aria-label="What to look for">{KINDS.map(|(k, n)| view! { <button class="chip" aria-pressed=move || kind.with(|x| x == k).to_string() on:click=move |_| { cat.set(String::new()); kind.set(k.into()) }>{n}</button> }).collect_view()}</div>
+    let both = Signal::derive(move || curse.get() && src.with(|s| s != "mr"));
+    let top = move || view! { <div class="mc-c two"><div role="group" aria-label="What to look for">{KINDS.map(|(k, n)| view! { <button class="chip" aria-pressed=move || kind.with(|x| x == k).to_string() on:click=move |_| { cat.set(vec![]); kind.set(k.into()) }>{n}</button> }).collect_view()}</div>
         <div role="group" aria-label="Where to look">{SITES.map(|(k, n)| view! { <button class="chip" class:mcmr=k == "mr" class:mccf=k == "cf" aria-pressed=move || src.with(|x| x == k).to_string() on:click=move |_| { hand.set(false); src.set(k.into()) }>{n}</button> }).collect_view()}</div></div> };
     let cf = RwSignal::new(String::new());
     let wait = move |q: String| {
@@ -698,8 +706,8 @@ fn Find() -> impl IntoView {
         } else if bare() && kind.with(|k| k == "mod") {
             view! { <p>"This pack is plain Minecraft, so it can't use mods. Texture packs work."</p> }.into_any()
         } else {
-            view! { {kind.with(|k| k == "mod").then(|| chips("Kind of mod", "mc-c small", &CATS, cat))}
-                <Search kind=kind src=src cat=cat hint="Search" act=add />
+            view! { {kind.with(|k| k == "mod").then(|| picks("Kind of mod", &CATS, cat, both))}
+                <Search kind=kind src=src cat=kinds(&CATS, cat, both) hint="Search" act=add />
                 {move || (src.with(|s| s == "cf")).then(|| view! { <div class="mc-r"><button class="lk" on:click=move |_| hand.set(true)>"Look on the website yourself"</button></div> })} }.into_any()
         }}
     </div> }
@@ -952,8 +960,9 @@ fn New(which: Memo<Option<Which>>) -> impl IntoView {
     let pick = RwSignal::new((String::new(), String::new()));
     let name = RwSignal::new(String::new());
     let other = RwSignal::new(String::new());
-    let (src, feel) = (RwSignal::new(String::new()), RwSignal::new(String::new()));
+    let (src, feel) = (RwSignal::new(String::new()), RwSignal::new(Vec::<String>::new()));
     let curse = Memo::new(move |_| d.data.with(|x| x.as_ref().is_some_and(|x| x.curse)));
+    let both = Signal::derive(move || curse.get() && src.with(|s| s != "mr"));
     let versions = Signal::derive(move || all.with(|l: &Vec<String>| l.iter().map(|v| (v.clone(), v.clone())).collect::<Vec<_>>()));
     // one of them can be chosen, or none
     let any = |l: Vec<(String, String)>| [(String::new(), "Any".to_string())].into_iter().chain(l).collect::<Vec<_>>();
@@ -989,8 +998,8 @@ fn New(which: Memo<Option<Which>>) -> impl IntoView {
     });
     let bar = |n: Option<u64>, most: u64, cf: bool, rough: bool| n.map(|n| view! { <i class:mccf=cf style:width=format!("{:.1}%", (n as f64 / most as f64 * 100.0).max(1.0))></i><em>{cf_count(n, rough)}</em> });
     let left = move || if way.get() == 1 {
-        view! { {move || curse.get().then(|| chips("Where to look", "mc-c", &SITES, src))}{chips("Kind of pack", "mc-c small", &FEELS, feel)}
-            <Search kind=Signal::derive(|| "modpack".to_string()) src=src cat=feel hint="Search ready packs" act=ready>
+        view! { {move || curse.get().then(|| chips("Where to look", "mc-c", &SITES, src))}{picks("Kind of pack", &FEELS, feel, both)}
+            <Search kind=Signal::derive(|| "modpack".to_string()) src=src cat=kinds(&FEELS, feel, both) hint="Search ready packs" act=ready>
                 <Choose label="Minecraft" wall=true items=Signal::derive(move || any(versions.get())) at=Signal::derive(move || d.want.get().0) pick=Callback::new(move |v| d.want.update(|w| w.0 = v)) />
                 <Choose label="Loader" items=Signal::derive(move || any(["NeoForge", "Forge", "Fabric", "Quilt"].map(|l| (l.to_string(), l.to_string())).to_vec())) at=Signal::derive(move || d.want.get().1) pick=Callback::new(move |v| d.want.update(|w| w.1 = v)) />
             </Search> }.into_any()

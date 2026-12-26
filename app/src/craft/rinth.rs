@@ -70,7 +70,11 @@ pub fn loaders(p: &Pack) -> Vec<&'static str> {
     }
 }
 
-pub fn search(p: &Pack, kind: &str, text: &str, sort: &str, cat: &str, skip: usize) -> Result<Hits, String> {
+pub fn search(p: &Pack, kind: &str, text: &str, sort: &str, cats: &[String], skip: usize) -> Result<Hits, String> {
+    let not = only_curse(kind == "modpack", cats);
+    if !not.is_empty() {
+        return Err(format!("Only CurseForge can filter by {}, so nothing from Modrinth is here.", not.join(" and ")));
+    }
     let mut facets: Vec<Vec<String>> = vec![vec![format!("project_type:{kind}")]];
     if !p.mc.is_empty() {
         facets.push(vec![format!("versions:{}", p.mc)]);
@@ -82,9 +86,8 @@ pub fn search(p: &Pack, kind: &str, text: &str, sort: &str, cat: &str, skip: usi
     if kind == "modpack" {
         facets.push(loaders(p).first().map(|l| format!("categories:{l}")).into_iter().collect());
     }
-    if safe(cat) {
-        facets.push(vec![format!("categories:{cat}")]);
-    }
+    // one list each, so only what fits all of them comes
+    facets.extend(cats.iter().filter(|c| safe(c)).map(|c| vec![format!("categories:{c}")]));
     facets.retain(|f| !f.is_empty());
     let v = get("/search", &[("query", text.trim().chars().take(100).collect()), ("facets", json!(facets).to_string()), ("index", sort.into()), ("offset", skip.to_string()), ("limit", "30".into())])?;
     let when = if sort == "newest" { "date_created" } else { "date_modified" };

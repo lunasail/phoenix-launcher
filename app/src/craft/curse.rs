@@ -122,19 +122,19 @@ fn loader(p: &Pack) -> Option<u32> {
 }
 /// Modrinth's word for a kind of mod, as CurseForge's number.
 fn category(c: &str) -> Option<u32> {
-    [("optimization", 6814), ("technology", 412), ("magic", 419), ("worldgen", 406), ("food", 436), ("mobs", 411), ("storage", 420), ("transportation", 414), ("decoration", 424), ("utility", 5191)].iter().find(|x| x.0 == c).map(|x| x.1)
+    [("optimization", 6814), ("technology", 412), ("magic", 419), ("worldgen", 406), ("food", 436), ("mobs", 411), ("storage", 420), ("transportation", 414), ("decoration", 424), ("utility", 5191), ("adventure", 422), ("equipment", 434), ("structures", 409), ("dimensions", 410), ("farming", 416), ("redstone", 4558), ("create", 6484), ("maps", 423), ("horror", 10775)].iter().find(|x| x.0 == c).map(|x| x.1)
 }
 /// The kinds of finished packs by Modrinth's words, and how CurseForge's names for them start. Asked for once.
 fn pack_category(c: &str) -> Result<Option<u64>, String> {
     static ALL: LazyLock<Mutex<Vec<(String, u64)>>> = LazyLock::new(Default::default);
-    let Some(name) = [("adventure", "adventure"), ("technology", "tech"), ("magic", "magic"), ("quests", "quest"), ("combat", "combat"), ("challenging", "hardcore"), ("lightweight", "small"), ("kitchen-sink", "extra large"), ("multiplayer", "multiplayer")].iter().find(|x| x.0 == c).map(|x| x.1) else { return Ok(None) };
+    let Some(name) = [("adventure", "adventure"), ("technology", "tech"), ("magic", "magic"), ("quests", "quest"), ("combat", "combat"), ("challenging", "hardcore"), ("lightweight", "small"), ("kitchen-sink", "extra large"), ("multiplayer", "multiplayer"), ("expert", "expert"), ("skyblock", "skyblock"), ("horror", "horror"), ("vanilla", "vanilla"), ("sci-fi", "sci-fi"), ("exploration", "exploration"), ("mini-game", "mini game"), ("map-based", "map based"), ("ftb", "ftb"), ("rlcraft", "rlcraft")].iter().find(|x| x.0 == c).map(|x| x.1) else { return Ok(None) };
     if lock(&ALL).is_empty() {
         let v = ask("/categories", &[("gameId", MINECRAFT.to_string()), ("classId", PACKS.to_string())], None)?;
         *lock(&ALL) = list(&v).filter_map(|c| Some((s(&c["name"]).to_lowercase(), c["id"].as_u64()?))).collect();
     }
     lock(&ALL).iter().find(|x| x.0.starts_with(name)).map(|x| Some(x.1)).ok_or("CurseForge doesn't sort its packs this way, so only Modrinth's are here.".into())
 }
-pub fn search(p: &Pack, kind: &str, text: &str, sort: &str, cat: &str, skip: usize) -> Result<Hits, String> {
+pub fn search(p: &Pack, kind: &str, text: &str, sort: &str, cats: &[String], skip: usize) -> Result<Hits, String> {
     // the dates it really sorts by
     let when = if sort == "newest" { "dateCreated" } else { "dateReleased" };
     // its own numbers: featured, most popular, most downloads, last updated, newest, best match
@@ -153,11 +153,20 @@ pub fn search(p: &Pack, kind: &str, text: &str, sort: &str, cat: &str, skip: usi
     }
     if kind == "mod" {
         q.extend(loader(p).map(|l| ("modLoaderType", l.to_string())));
-        q.extend(category(cat).map(|c| ("categoryId", c.to_string())));
     }
     if kind == "modpack" {
         q.extend(kind_of(&p.loader).map(|l| ("modLoaderType", l.to_string())));
-        q.extend(pack_category(cat)?.map(|c| ("categoryId", c.to_string())));
+    }
+    let mut ids: Vec<u64> = vec![];
+    for c in cats {
+        ids.extend(match kind { "mod" => category(c).map(u64::from), "modpack" => pack_category(c)?, _ => None });
+    }
+    if ids.len() > 10 {
+        return Err("CurseForge can look for 10 kinds at once. Take some out to see what it has.".into());
+    }
+    if !ids.is_empty() {
+        // only what fits all of them
+        q.push(("categoryIds", json!(ids).to_string()));
     }
     let v = ask("/mods/search", &q, None)?;
     // it never shows more than the first 10,000
@@ -497,6 +506,12 @@ mod tests {
         assert_eq!(logo(&json!({"thumbnailUrl": u("small.png"), "url": u("big.png")})), u("small.png"));
         assert_eq!(logo(&json!({"thumbnailUrl": "", "url": u("big.webp")})), u("big.webp"));
         assert_eq!(logo(&json!({"thumbnailUrl": "", "url": "https://evil.example/a.webp"})) + &logo(&Value::Null), "");
+    }
+    #[test]
+    fn every_kind_of_mod_has_a_number() {
+        assert!(CATS.iter().all(|c| category(c.0).is_some()));
+        let l = |x: &[&str]| x.iter().map(|x| x.to_string()).collect::<Vec<_>>();
+        assert_eq!((only_curse(true, &l(&["magic", "expert", "ftb"])), only_curse(false, &l(&["magic"]))), (vec!["Expert", "By FTB"], vec![]));
     }
     #[test]
     fn fingerprints_skip_spaces() {
