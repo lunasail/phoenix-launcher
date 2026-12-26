@@ -1,6 +1,6 @@
 //! Notices when Steam or Epic is done with a download, and lets Windows say so with a button to play.
 use crate::{launch, scan, scan_now, Store};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::time::{Duration, SystemTime};
@@ -22,6 +22,21 @@ struct State {
     /// It could be played before, so this is an update
     old: bool,
     size: u64,
+}
+/// The newer Epic launcher has every game in one file.
+fn read_all(f: &Path) -> Vec<State> {
+    if f.extension().is_none_or(|e| e != "jsonl") {
+        return read(f).into_iter().collect();
+    }
+    let list = scan::epic_lines(&std::fs::read(f).map(|b| String::from_utf8_lossy(&b).into_owned()).unwrap_or_default());
+    let names = f.parent().map(scan::epic_names).unwrap_or_default();
+    list.iter()
+        .map(|j| {
+            // it doesn't say how big an update is, so those stay quiet
+            let old = j["version"].as_str().is_some_and(|v| !v.is_empty());
+            State { id: format!("epic:{}", j["artifactId"].as_str().unwrap_or("")), title: scan::epic_name(j, &names), done: j["complete"].as_bool().unwrap_or(false), old, size: 0 }
+        })
+        .collect()
 }
 fn read(f: &Path) -> Option<State> {
     let t = String::from_utf8_lossy(&std::fs::read(f).ok()?).into_owned();
@@ -45,7 +60,7 @@ fn read(f: &Path) -> Option<State> {
 
 #[derive(Default)]
 struct Watch {
-    seen: HashMap<PathBuf, (SystemTime, State)>,
+    seen: HashMap<PathBuf, (SystemTime, Vec<State>)>,
     primed: bool,
 }
 impl Watch {
@@ -58,32 +73,73 @@ impl Watch {
             if was.is_some_and(|w| w.0 == at) {
                 continue;
             }
-            let Some(mut n) = read(&f) else { continue };
-            let busy = match was {
-                Some((_, w)) if !w.done => {
-                    // the size and whether it was there before are only certain while it loads
-                    n.size = n.size.max(w.size);
-                    n.old = w.old;
-                    true
+            let mut kept = was.map(|w| w.1.clone()).unwrap_or_default();
+            for mut n in read_all(&f) {
+                let was = kept.iter().position(|w| w.id == n.id);
+                let busy = match was.map(|i| &kept[i]) {
+                    Some(w) if !w.done => {
+                        // the size and whether it was there before are only certain while it loads
+                        n.size = n.size.max(w.size);
+                        n.old = w.old;
+                        true
+                    }
+                    // so small that it was over between two looks
+                    None => { n.old = false; self.primed }
+                    _ => false,
+                };
+                if n.done && busy && (!n.old || n.size >= BIG) {
+                    out.push(n.clone())
                 }
-                // so small that it was over between two looks
-                None => { n.old = false; self.primed }
-                _ => false,
-            };
-            if n.done && busy && (!n.old || n.size >= BIG) {
-                out.push(n.clone())
+                match was {
+                    Some(i) => kept[i] = n,
+                    None => kept.push(n),
+                }
             }
-            self.seen.insert(f, (at, n));
+            self.seen.insert(f, (at, kept));
         }
         self.primed = true;
         out
+    }
+}
+/// Notices new games in the player's own folders. Only names are read, and only a new folder is measured, until it stops growing.
+#[derive(Default)]
+struct Folders {
+    seen: HashMap<String, HashSet<PathBuf>>,
+    fresh: HashMap<PathBuf, u64>,
+}
+impl Folders {
+    /// Whether a new game is there and complete, as far as one can tell.
+    fn look(&mut self, dirs: &[String]) -> bool {
+        for d in dirs {
+            // a drive that is unplugged keeps what was known about it
+            let Ok(rd) = std::fs::read_dir(d) else { continue };
+            let here: HashSet<PathBuf> = rd.flatten().filter(|f| f.file_type().is_ok_and(|t| t.is_dir())).map(|f| f.path()).collect();
+            if let Some(old) = self.seen.get(d) {
+                self.fresh.extend(here.difference(old).map(|p| (p.clone(), 0)));
+            }
+            self.seen.insert(d.clone(), here);
+        }
+        let mut found = false;
+        self.fresh.retain(|p, was| {
+            if !p.is_dir() {
+                return false;
+            }
+            let n = scan::weigh(p);
+            let still = n > 0 && n == *was;
+            *was = n;
+            let done = still && scan::main_exe(p).is_some();
+            found |= done;
+            !done
+        });
+        found
     }
 }
 fn files() -> Vec<PathBuf> {
     let mut dirs = scan::steam_dirs();
     dirs.iter_mut().for_each(|d| d.push("steamapps"));
     dirs.push(Path::new(&std::env::var("ProgramData").unwrap_or("C:\\ProgramData".into())).join("Epic\\EpicGamesLauncher\\Data\\Manifests"));
-    dirs.iter().filter_map(|d| std::fs::read_dir(d).ok()).flatten().flatten().map(|f| f.path()).filter(|f| f.extension().is_some_and(|e| e == "acf" || e == "item")).collect()
+    let new = scan::epic_home().join(scan::EPIC_LIST);
+    dirs.iter().filter_map(|d| std::fs::read_dir(d).ok()).flatten().flatten().map(|f| f.path()).filter(|f| f.extension().is_some_and(|e| e == "acf" || e == "item")).chain(new.is_file().then_some(new)).collect()
 }
 
 fn esc(t: &str) -> String {
@@ -137,7 +193,15 @@ fn tell(app: &AppHandle, s: &State) -> windows::core::Result<()> {
 
 pub fn run(app: AppHandle) {
     let mut w = Watch::default();
-    loop {
+    let mut own = Folders::default();
+    for turn in 0u64.. {
+        // once a minute, and never while a game runs
+        if turn % 3 == 0 && app.state::<Store>().now.lock().unwrap().is_none() {
+            let dirs = app.state::<Store>().data.lock().unwrap().settings.dirs.clone();
+            if own.look(&dirs.unwrap_or_else(scan::default_dirs)) {
+                scan_now(app.clone());
+            }
+        }
         let done = w.look(files());
         if !done.is_empty() {
             scan_now(app.clone());
@@ -155,6 +219,23 @@ pub fn run(app: AppHandle) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_new_folder_counts_once_it_stops_growing() {
+        let d = std::env::temp_dir().join(format!("phoenix-folders-{}", std::process::id()));
+        std::fs::create_dir_all(d.join("Old")).unwrap();
+        let dirs = [d.to_string_lossy().into_owned(), "Q:\\none".into()];
+        let mut f = Folders::default();
+        assert!(!f.look(&dirs));
+        std::fs::create_dir_all(d.join("New")).unwrap();
+        std::fs::write(d.join("New\\New.exe"), [0; 10]).unwrap();
+        assert!(!f.look(&dirs));
+        std::fs::write(d.join("New\\data"), [0; 10]).unwrap();
+        assert!(!f.look(&dirs));
+        assert!(f.look(&dirs));
+        assert!(!f.look(&dirs));
+        let _ = std::fs::remove_dir_all(&d);
+    }
 
     #[test]
     fn only_a_finished_download_is_told() {
@@ -183,6 +264,23 @@ mod tests {
         assert!(look().is_empty());
         put(1, 4, 0);
         assert!(look().is_empty() && look().is_empty());
+        // Epic's newer list has all games in one file
+        let f = d.join(scan::EPIC_LIST);
+        let line = |id: &str, more: &str| format!("{{\"installationId\":\"{id}\",\"dir\":\"D:\\\\{id}\",\"artifactId\":\"{id}\",\"launchExecutable\":\"x.exe\",{more}}}\n");
+        let mut all = line("Old", "\"version\":\"1\",\"complete\":true");
+        let mut w = Watch::default();
+        let mut at = 0;
+        let mut add = |t: String| {
+            all += &t;
+            std::fs::write(&f, &all).unwrap();
+            at += 5;
+            std::fs::File::options().write(true).open(&f).unwrap().set_modified(SystemTime::UNIX_EPOCH + Duration::from_secs(at)).unwrap();
+            w.look(vec![f.clone()]).into_iter().map(|s| s.title).collect::<Vec<_>>()
+        };
+        assert!(add(String::new()).is_empty());
+        assert!(add(line("New", "\"complete\":false")).is_empty());
+        assert_eq!(add(line("New", "\"version\":\"1\",\"complete\":true")), ["New"]);
+        assert!(add(line("Old", "\"version\":\"1\",\"complete\":false")).is_empty() && add(line("Old", "\"version\":\"2\",\"complete\":true")).is_empty());
         let _ = std::fs::remove_dir_all(&d);
         assert!(card(&State { title: "A & <B>".into(), ..Default::default() }).contains("A &amp; &lt;B&gt;"));
     }

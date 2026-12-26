@@ -1,0 +1,3 @@
+Games from the new Epic launcher are found, and show up by themselves when they finish downloading
+New games in your own folders are added by themselves, wherever they came from
+A folder game that turns out to be an Epic game keeps its hours and notes

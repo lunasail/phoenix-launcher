@@ -143,7 +143,84 @@ fn blank(id: u32) -> Game {
     Game { id: format!("steam:{id}"), src: "Steam".into(), steam_id: id, launch: format!("steam://install/{id}"), ..Default::default() }
 }
 
+/// Epic games from the launcher's older kind of list and its newer one.
 pub fn epic() -> Vec<Game> {
+    let mut g = epic_new(&epic_home());
+    for x in epic_old() {
+        if !g.iter().any(|n| n.id == x.id) {
+            g.push(x)
+        }
+    }
+    g
+}
+/// Where Epic's rewritten launcher keeps its things.
+pub fn epic_home() -> PathBuf {
+    let set = RegKey::predef(HKEY_CURRENT_USER).open_subkey("Software\\Epic Games\\EpicGamesLauncher").and_then(|k| k.get_value::<String, _>("AppDataPath"));
+    match set {
+        Ok(p) if Path::new(&p).join(EPIC_LIST).is_file() => p.into(),
+        _ => Path::new(&std::env::var("LOCALAPPDATA").unwrap_or_default()).join("com.epicgames.eglv2"),
+    }
+}
+pub const EPIC_LIST: &str = "installations.jsonl";
+/// The newer list gets a line for every change, so the last one about a game counts. Add-ons are left out.
+pub fn epic_lines(list: &str) -> Vec<serde_json::Value> {
+    let mut out: Vec<serde_json::Value> = vec![];
+    for j in list.lines().filter_map(|l| serde_json::from_str::<serde_json::Value>(l).ok()) {
+        let Some(id) = j["installationId"].as_str() else { continue };
+        match out.iter_mut().find(|o| o["installationId"] == id) {
+            Some(o) => *o = j,
+            None => out.push(j),
+        }
+    }
+    out.retain(|j| j["parentInstallationId"].as_str().unwrap_or("").is_empty() && ["artifactId", "launchExecutable", "dir"].iter().all(|k| j[k].as_str().is_some_and(|s| !s.is_empty())));
+    out
+}
+/// The newer list has no names, they are in the launcher's copy of the shop.
+pub fn epic_names(home: &Path) -> HashMap<String, String> {
+    let j: serde_json::Value = serde_json::from_str(&text(&home.join("cache\\prod\\catalog-cache.json"))).unwrap_or_default();
+    j["items"].as_object().into_iter().flatten().filter_map(|(id, x)| Some((id.clone(), x["item"]["title"].as_str()?.trim().to_string()))).filter(|x| !x.1.is_empty()).collect()
+}
+/// The game's name: from the shop, from Windows' list of programs, or its folder.
+pub fn epic_name(j: &serde_json::Value, names: &HashMap<String, String>) -> String {
+    let s = |k: &str| j[k].as_str().unwrap_or("");
+    names.get(s("itemId")).cloned().unwrap_or_else(|| {
+        let k = RegKey::predef(HKEY_CURRENT_USER).open_subkey(format!("Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\EpicGames-{}", s("artifactId")));
+        k.and_then(|k| k.get_value("DisplayName")).unwrap_or_else(|_| Path::new(s("dir")).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default())
+    })
+}
+/// Folders Epic is still filling for the first time, so they aren't taken for games of the player's own.
+fn epic_unfinished(home: &Path) -> Vec<String> {
+    epic_lines(&text(&home.join(EPIC_LIST))).iter().filter(|j| j["version"].as_str().unwrap_or("").is_empty()).map(|j| j["dir"].as_str().unwrap_or("").replace('/', "\\")).collect()
+}
+fn epic_new(home: &Path) -> Vec<Game> {
+    let list = epic_lines(&text(&home.join(EPIC_LIST)));
+    if list.is_empty() {
+        return vec![];
+    }
+    let names = epic_names(home);
+    list.iter()
+        .filter_map(|j| {
+            let s = |k: &str| j[k].as_str().unwrap_or("");
+            let dir = s("dir").replace('/', "\\");
+            let exe = Path::new(&dir).join(s("launchExecutable").replace('/', "\\"));
+            // a first download has no version yet, and an uninstalled game has no program
+            if s("version").is_empty() || !exe.is_file() {
+                return None;
+            }
+            Some(Game {
+                id: format!("epic:{}", s("artifactId")),
+                title: epic_name(j, &names),
+                src: "Epic".into(),
+                installed: true,
+                exe: exe.to_string_lossy().into_owned(),
+                dir,
+                launch: format!("com.epicgames.launcher://apps/{}:{}:{}?action=launch", s("namespace"), s("itemId"), s("artifactId")),
+                ..Default::default()
+            })
+        })
+        .collect()
+}
+fn epic_old() -> Vec<Game> {
     let base = std::env::var("ProgramData").unwrap_or("C:\\ProgramData".into());
     let Ok(rd) = fs::read_dir(Path::new(&base).join("Epic\\EpicGamesLauncher\\Data\\Manifests")) else { return vec![] };
     rd.flatten()
@@ -346,7 +423,9 @@ pub fn all(s: &Settings) -> Vec<Game> {
         (a.join().unwrap_or_default(), b.join().unwrap_or_default(), c.join().unwrap_or_default())
     });
     let mut g = [a, b, c, riot()].concat();
-    let o = own(&s.dirs.clone().unwrap_or_else(default_dirs), &g);
+    let mut o = own(&s.dirs.clone().unwrap_or_else(default_dirs), &g);
+    let busy = epic_unfinished(&epic_home());
+    o.retain(|g| !busy.iter().any(|b| b.eq_ignore_ascii_case(&g.dir)));
     g.extend(o);
     g
 }
@@ -368,6 +447,27 @@ mod tests {
     fn publisher_code_matches_windows() {
         // Microsoft's own publisher name and its well-known code
         assert_eq!(publisher_code("CN=Microsoft Corporation, O=Microsoft Corporation, L=Redmond, S=Washington, C=US"), "8wekyb3d8bbwe");
+    }
+
+    #[test]
+    fn reads_the_new_epic_list() {
+        let d = std::env::temp_dir().join(format!("phoenix-epic-{}", std::process::id()));
+        fs::create_dir_all(d.join("cache\\prod")).unwrap();
+        fs::create_dir_all(d.join("Beat")).unwrap();
+        fs::write(d.join("Beat\\B.exe"), "x").unwrap();
+        let line = |id: &str, more: &str| format!("{{\"installationId\":\"{id}\",\"dir\":{},\"namespace\":\"n\",\"itemId\":\"i\",\"artifactId\":\"{id}\"{more}}}\n", serde_json::json!(d.join("Beat")));
+        let write = |t: String| fs::write(d.join(EPIC_LIST), t).unwrap();
+        let first = "{\"version\":1,\"entries\":0}\n".to_string() + &line("a", ",\"complete\":false,\"launchExecutable\":\"B.exe\"");
+        write(first.clone());
+        assert!(epic_new(&d).is_empty());
+        assert_eq!(epic_unfinished(&d), [d.join("Beat").to_string_lossy()]);
+        // done now, next to an add-on, a game that is gone and a line cut short
+        write(first + &line("a", ",\"complete\":true,\"version\":\"1\",\"launchExecutable\":\"B.exe\"") + &line("b", ",\"version\":\"1\",\"launchExecutable\":\"\",\"parentInstallationId\":\"a\"") + &line("c", ",\"version\":\"1\",\"launchExecutable\":\"gone.exe\"") + "{\"inst");
+        fs::write(d.join("cache\\prod\\catalog-cache.json"), "{\"items\":{\"i\":{\"item\":{\"title\":\"BEAT\"}}}}").unwrap();
+        let g = epic_new(&d);
+        assert_eq!(g.len(), 1);
+        assert_eq!((g[0].id.as_str(), g[0].title.as_str(), g[0].launch.as_str()), ("epic:a", "BEAT", "com.epicgames.launcher://apps/n:i:a?action=launch"));
+        fs::remove_dir_all(&d).unwrap();
     }
 
     #[test]

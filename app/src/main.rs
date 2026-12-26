@@ -129,6 +129,38 @@ impl Store {
 }
 
 /// Puts a fresh scan into the saved list without losing what the player added.
+/// A game known only by its folder can turn out to be a store's. All that was kept for it moves along, unless it's running right now: then that waits for the next look.
+fn hand_over(d: &mut Data, found: &mut Vec<Game>, now: Option<&str>) {
+    let known: HashSet<String> = d.games.iter().map(|g| g.id.clone()).collect();
+    let moves: Vec<(String, String)> = found
+        .iter()
+        .filter(|n| n.src != "Your own" && !n.dir.is_empty() && !known.contains(&n.id))
+        .filter_map(|n| Some((d.games.iter().find(|g| g.src == "Your own" && !g.manual && g.dir.eq_ignore_ascii_case(&n.dir))?.id.clone(), n.id.clone())))
+        .collect();
+    for (old, new) in moves {
+        if now == Some(old.as_str()) || d.open.contains_key(&old) {
+            let g = d.games.iter().find(|g| g.id == old).cloned();
+            found.retain(|n| n.id != new);
+            found.extend(g);
+            continue;
+        }
+        d.games.iter_mut().filter(|g| g.id == old).for_each(|g| g.id = new.clone());
+        d.sessions.iter_mut().filter(|s| s.id == old).for_each(|s| s.id = new.clone());
+        if let Some(x) = d.matches.remove(&old) {
+            d.matches.insert(new.clone(), x);
+        }
+        if let Some(x) = d.sizes.remove(&old) {
+            d.sizes.insert(new.clone(), x);
+        }
+        if let Some(x) = d.bases.remove(&old) {
+            d.bases.insert(new.clone(), x);
+        }
+        if let Some(x) = d.hues.remove(&old) {
+            d.hues.insert(new, x);
+        }
+    }
+}
+
 fn merge(old: Vec<Game>, found: Vec<Game>, s: &Settings) -> Vec<Game> {
     let mut o: HashMap<String, Game> = old.into_iter().map(|g| (g.id.clone(), g)).collect();
     let mut out: Vec<Game> = found
@@ -278,7 +310,9 @@ fn scan_now(app: AppHandle) {
             found.push(g);
         }
         {
+            let now = st.now.lock().unwrap().as_ref().map(|n| n.id.clone());
             let mut d = st.data.lock().unwrap();
+            hand_over(&mut d, &mut found, now.as_deref());
             let old = std::mem::take(&mut d.games);
             d.games = merge(old, found, &s);
         }
@@ -1265,6 +1299,24 @@ mod tests {
         let out = merge(vec![played, g("epic:b", "Epic")], vec![], &Settings::default());
         assert_eq!(out.len(), 1);
         assert!(!out[0].installed);
+    }
+
+    #[test]
+    fn a_folder_game_keeps_its_hours_when_a_store_claims_it() {
+        let mut own = g("own:f", "Your own");
+        (own.dir, own.own_secs, own.note) = ("D:\\Games\\F".into(), 4000, "hello".into());
+        let mut epic = g("epic:f", "Epic");
+        epic.dir = "d:\\games\\f".into();
+        let kept = || Data { games: vec![own.clone()], sessions: vec![Session { id: "own:f".into(), secs: 4000, ..Default::default() }], matches: [("own:f".to_string(), 7)].into(), ..Default::default() };
+        let (mut d, mut found) = (kept(), vec![epic.clone()]);
+        hand_over(&mut d, &mut found, None);
+        let out = merge(std::mem::take(&mut d.games), found, &Settings::default());
+        assert_eq!((out.len(), out[0].id.as_str(), out[0].src.as_str(), out[0].own_secs, out[0].note.as_str()), (1, "epic:f", "Epic", 4000, "hello"));
+        assert_eq!((d.sessions[0].id.as_str(), d.matches.get("epic:f")), ("epic:f", Some(&7)));
+        // while it runs nothing changes under it
+        let (mut d, mut found) = (kept(), vec![epic]);
+        hand_over(&mut d, &mut found, Some("own:f"));
+        assert_eq!((found.len(), found[0].id.as_str(), d.sessions[0].id.as_str()), (1, "own:f", "own:f"));
     }
 
     #[test]
