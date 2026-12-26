@@ -1,0 +1,3 @@
+The page of a ready pack shows its Minecraft version, loader and downloads
+With a version or loader chosen, that page is about the same version Get it brings
+Pictures that were missing for some things from CurseForge are there now

@@ -839,10 +839,12 @@ fn About(which: Memo<Option<Which>>) -> impl IntoView {
         let n = turn.try_update_value(|t| { *t += 1; *t }).unwrap_or(0);
         got.set(None);
         let Some(w) = which.get() else { return };
+        // a finished pack's page is about the version that Get it would bring
+        let (mc, loader) = if matches!(w, Which::Ready(_)) { d.want.get() } else { Default::default() };
         leptos::task::spawn_local(async move {
             let r = match &w {
-                Which::Mod(p) => api::call::<About>("craft_about", json!({ "id": d.id(), "pid": p })).await,
-                Which::Ready(p) => api::call("craft_about", json!({ "id": "", "pid": p })).await,
+                Which::Mod(p) => api::call::<About>("craft_about", json!({ "id": d.id(), "pid": p, "mc": "", "loader": "" })).await,
+                Which::Ready(p) => api::call("craft_about", json!({ "id": "", "pid": p, "mc": mc, "loader": loader })).await,
                 Which::File(at, f) => api::call("craft_about_file", json!({ "id": d.id(), "at": at, "file": f })).await,
             };
             if turn.try_get_value() == Some(n) {

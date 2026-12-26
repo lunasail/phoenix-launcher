@@ -141,6 +141,8 @@ pub struct Ver {
     pub needs: Vec<(String, String)>,
     pub clash: Vec<String>,
     pub loaders: Vec<String>,
+    /// The versions of the game it is for
+    pub mc: Vec<String>,
 }
 impl Ver {
     fn read(v: &Value) -> Option<Ver> {
@@ -148,7 +150,7 @@ impl Ver {
         let f = files.iter().find(|f| f["primary"] == true).or(files.first())?;
         let deps = |kind: &str| v["dependencies"].as_array().into_iter().flatten().filter(|d| d["dependency_type"] == kind).map(|d| (s(&d["project_id"]), s(&d["version_id"]))).collect::<Vec<_>>();
         let words = |k: &str| v[k].as_array().into_iter().flatten().map(s).collect();
-        Some(Ver { pid: s(&v["project_id"]), vid: s(&v["id"]), name: s(&v["version_number"]), kind: s(&v["version_type"]), at: date(&s(&v["date_published"])), file: s(&f["filename"]), url: s(&f["url"]), sha: s(&f["hashes"]["sha512"]), size: f["size"].as_u64().unwrap_or(0), needs: deps("required"), clash: deps("incompatible").into_iter().map(|d| d.0).collect(), loaders: words("loaders"), ..Default::default() })
+        Some(Ver { pid: s(&v["project_id"]), vid: s(&v["id"]), name: s(&v["version_number"]), kind: s(&v["version_type"]), at: date(&s(&v["date_published"])), file: s(&f["filename"]), url: s(&f["url"]), sha: s(&f["hashes"]["sha512"]), size: f["size"].as_u64().unwrap_or(0), needs: deps("required"), clash: deps("incompatible").into_iter().map(|d| d.0).collect(), loaders: words("loaders"), mc: words("game_versions"), ..Default::default() })
     }
     /// The folder it belongs in.
     pub fn at_folder(&self) -> &'static str {
@@ -175,6 +177,16 @@ pub fn fitting(p: &Pack, pid: &str) -> Result<Vec<Ver>, String> {
 /// The one to take: the newest finished one, otherwise the newest of all.
 pub fn best(l: &[Ver]) -> Option<&Ver> {
     l.iter().find(|v| v.kind == "release").or(l.first())
+}
+/// What a finished pack runs on and how often it was downloaded, for its page.
+pub fn runs(v: &Ver, downloads: u64) -> Vec<(String, String)> {
+    // before 1.14 there was only Forge, so nobody wrote it down
+    let old = !v.mc.is_empty() && v.mc.iter().all(|m| super::files::nums(m) < vec![1, 14]);
+    let mut mc = v.mc.clone();
+    mc.sort_by_key(|m| std::cmp::Reverse(super::files::nums(m)));
+    let mc = match &mc[..] { [] => "Not given".into(), [a, .., b] if mc.len() > 3 => format!("{b} to {a}"), l => l.join(", ") };
+    let l: Vec<&str> = super::LOADERS.into_iter().filter(|n| v.loaders.iter().any(|l| l.eq_ignore_ascii_case(n))).collect();
+    vec![("Minecraft".into(), mc), ("Loader".into(), if !l.is_empty() { l.join(" or ") } else if old { "Forge".into() } else { "Not given".into() }), ("Downloads".into(), commas(downloads))]
 }
 /// Every version of a finished pack, or only those for one version of the game and one loader.
 pub fn pack_versions(pid: &str, mc: &str, loader: &str) -> Result<Vec<Ver>, String> {
@@ -282,7 +294,7 @@ pub fn fetch_ver(v: &Ver, dir: &Path, each: &dyn Fn(u64) -> bool) -> Result<(), 
 }
 
 /// Everything on a project's page.
-pub fn about(p: Option<&Pack>, pid: &str) -> Result<About, String> {
+pub fn about(p: Option<&Pack>, pid: &str, mc: &str, loader: &str) -> Result<About, String> {
     if !safe(pid) {
         return Err("That isn't on Modrinth.".into());
     }
@@ -290,7 +302,7 @@ pub fn about(p: Option<&Pack>, pid: &str) -> Result<About, String> {
         let a = t.spawn(|| get(&format!("/project/{pid}"), &[]));
         let b = t.spawn(|| match p {
             Some(p) => fitting(p, pid),
-            None => pack_versions(pid, "", ""),
+            None => pack_versions(pid, mc, loader),
         });
         (a.join().unwrap_or(Err("Something went wrong.".into())), b.join().unwrap_or(Ok(vec![])))
     });
@@ -310,6 +322,9 @@ pub fn about(p: Option<&Pack>, pid: &str) -> Result<About, String> {
     let lic = [s(&v["license"]["name"]), s(&v["license"]["id"])].into_iter().find(|l| !l.is_empty()).unwrap_or_default();
     let lic = if lic.contains("LicenseRef") || lic.is_empty() { "The author's own".to_string() } else { lic };
     let mut facts: Vec<(String, String)> = vec![];
+    if let Some(b) = best(&vers).filter(|_| v["project_type"] == "modpack") {
+        facts = runs(b, v["downloads"].as_u64().unwrap_or(0));
+    }
     let mut put = |k: &str, t: String| if !t.is_empty() { facts.push((k.into(), t)) };
     if let Some(b) = best(&vers) {
         put("Newest for you", b.name.clone());
@@ -354,6 +369,14 @@ mod tests {
         assert_eq!(best(&[v("3", "alpha"), v("2", "beta")]).unwrap().name, "3");
         assert_eq!((date("2026-12-08T00:01:01.217570Z"), commas(9774), commas(78007534)), (1796688061, "9,774".into(), "78,007,534".into()));
         assert!(safe("nvQzSEkH") && !safe("a/b") && !safe("..") && !safe(""));
+    }
+    #[test]
+    fn a_packs_page_says_what_it_runs_on() {
+        let say = |mc: &[&str], l: &[&str]| runs(&Ver { mc: mc.iter().map(|x| x.to_string()).collect(), loaders: l.iter().map(|x| x.to_string()).collect(), ..Default::default() }, 1234567).into_iter().map(|x| x.1).collect::<Vec<_>>();
+        assert_eq!(say(&["1.21.1"], &["mrpack", "neoforge"]), ["1.21.1", "NeoForge", "1,234,567"]);
+        assert_eq!(say(&["1.9", "1.20.1", "1.20", "1.19.2"], &["fabric", "quilt"])[..2], ["1.9 to 1.20.1", "Fabric or Quilt"]);
+        assert_eq!(say(&["1.20", "1.20.1"], &[])[..2], ["1.20.1, 1.20", "Not given"]);
+        assert_eq!((&say(&["1.12.2"], &[])[1], &say(&[], &[])[1]), (&"Forge".to_string(), &"Not given".to_string()));
     }
     #[test]
     fn only_known_places_and_whole_files() {

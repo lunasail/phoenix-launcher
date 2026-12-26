@@ -695,9 +695,9 @@ pub fn craft_search(shop: State<Shop>, id: String, src: String, kind: String, te
     Ok(Hits { total: a.total, cf: b.cf, next: (x + y > 0 && (next.0 < ends.0 || next.1 < ends.1)).then_some(next), list, note })
 }
 #[tauri::command(async)]
-pub fn craft_about(shop: State<Shop>, id: String, pid: String) -> Result<About, String> {
+pub fn craft_about(shop: State<Shop>, id: String, pid: String, mc: String, loader: String) -> Result<About, String> {
     let p = shop.pack(&id).ok();
-    if curse::is(&pid) { curse::about(p.as_ref(), &pid) } else { rinth::about(p.as_ref(), &pid) }
+    if curse::is(&pid) { curse::about(p.as_ref(), &pid, &mc, &loader) } else { rinth::about(p.as_ref(), &pid, &mc, &loader) }
 }
 /// A page for a mod neither site has, made from what its file says.
 #[tauri::command(async)]

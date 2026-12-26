@@ -102,7 +102,11 @@ fn hit(v: &Value) -> Hit {
     let n = v["id"].as_u64().unwrap_or(0) as u32;
     let p = s(&v["links"]["websiteUrl"]);
     lock(&KNOWN).insert(n, (v["classId"].as_u64().unwrap_or(0) as u32, if page(&p) { p } else { String::new() }));
-    Hit { pid: format!("cf:{n}"), title: super::rinth::clean(&s(&v["name"])), desc: super::rinth::clean(&s(&v["summary"])), icon: picture(&v["logo"]["thumbnailUrl"]), downloads: v["downloadCount"].as_f64().unwrap_or(0.0) as u64, by: s(&v["authors"][0]["name"]), ..Default::default() }
+    Hit { pid: format!("cf:{n}"), title: super::rinth::clean(&s(&v["name"])), desc: super::rinth::clean(&s(&v["summary"])), icon: logo(&v["logo"]), downloads: v["downloadCount"].as_f64().unwrap_or(0.0) as u64, by: s(&v["authors"][0]["name"]), ..Default::default() }
+}
+/// The small picture. CurseForge makes none of some .webp pictures, so those come in full.
+fn logo(v: &Value) -> String {
+    [&v["thumbnailUrl"], &v["url"]].into_iter().map(picture).find(|u| !u.is_empty()).unwrap_or_default()
 }
 fn picture(v: &Value) -> String {
     v.as_str().filter(|u| u.starts_with(PICS)).unwrap_or("").to_string()
@@ -296,6 +300,7 @@ fn read(v: &Value, kind: u32, page: &str) -> Option<Ver> {
         needs: deps(3).map(|d| (d, String::new())).collect(),
         clash: deps(5).collect(),
         loaders,
+        mc: v["gameVersions"].as_array().into_iter().flatten().map(s).filter(|x| x.starts_with(|c: char| c.is_ascii_digit())).collect(),
     })
 }
 /// The kind and page of these projects, asked for when they aren't known yet.
@@ -388,7 +393,7 @@ pub fn open(url: &str) -> Result<ureq::http::Response<ureq::Body>, String> {
     Err("CurseForge keeps this file in a place Phoenix doesn't know, so it wasn't fetched.".into())
 }
 
-pub fn about(p: Option<&Pack>, pid: &str) -> Result<About, String> {
+pub fn about(p: Option<&Pack>, pid: &str, mc: &str, loader: &str) -> Result<About, String> {
     let n = num(pid).ok_or("That isn't on CurseForge.")?;
     let (v, body) = std::thread::scope(|t| {
         let b = t.spawn(|| ask(&format!("/mods/{n}/description"), &[], None));
@@ -399,11 +404,19 @@ pub fn about(p: Option<&Pack>, pid: &str) -> Result<About, String> {
         return Err("That isn't for Minecraft.".into());
     }
     let h = hit(v);
-    let vers = match p { Some(p) => fitting(p, pid), None => pack_versions(pid, "", "") }.unwrap_or_default();
+    let vers = match p { Some(p) => fitting(p, pid), None => pack_versions(pid, mc, loader) }.unwrap_or_default();
     let best = super::rinth::best(&vers);
     let mut needs = best.map(|b| projects(&b.needs.iter().map(|n| n.0.clone()).collect::<Vec<_>>()).unwrap_or_default()).unwrap_or_default();
     needs.truncate(30);
     let mut facts: Vec<(String, String)> = vec![];
+    if let Some(b) = best.filter(|_| v["classId"] == PACKS) {
+        let mut b = b.clone();
+        if b.loaders.is_empty() {
+            // some files don't name their loader, but the project's list of files does
+            b.loaders = KINDS.iter().filter(|k| v["latestFilesIndexes"].as_array().into_iter().flatten().any(|f| f["modLoader"] == k.1 && b.vid == format!("cf:{}", f["fileId"]))).map(|k| k.0.to_string()).collect();
+        }
+        facts = super::rinth::runs(&b, h.downloads);
+    }
     if let Some(b) = best {
         facts.push(("Newest for you".into(), b.name.clone()));
         facts.push(("Size".into(), size(b.size)));
@@ -477,6 +490,13 @@ mod tests {
         // every mod is of kind 1, every other one of kind 2 as well; 3 isn't counted
         let seen: Vec<Vec<u32>> = (0..400).map(|i| if i % 2 == 0 { vec![1, 2, 3] } else { vec![1] }).collect();
         assert_eq!((guess(&[(1, 8000), (2, 4000)], &seen), guess(&[], &seen), guess(&[(1, 5)], &[])), (Some(8000), None, None));
+    }
+    #[test]
+    fn a_picture_without_a_small_one_comes_in_full() {
+        let u = |x: &str| format!("https://media.forgecdn.net/avatars/{x}");
+        assert_eq!(logo(&json!({"thumbnailUrl": u("small.png"), "url": u("big.png")})), u("small.png"));
+        assert_eq!(logo(&json!({"thumbnailUrl": "", "url": u("big.webp")})), u("big.webp"));
+        assert_eq!(logo(&json!({"thumbnailUrl": "", "url": "https://evil.example/a.webp"})) + &logo(&Value::Null), "");
     }
     #[test]
     fn fingerprints_skip_spaces() {
