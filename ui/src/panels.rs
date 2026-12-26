@@ -57,7 +57,7 @@ pub fn Search() -> impl IntoView {
                     view! {
                         <button class="hit" class:on=move || at.get() == i class:of=!g.installed style=format!("--c:{};--n:{}", color(g.genre()), i.min(10)) on:mousemove=move |_| if at.get_untracked() != i { at.set(i) } on:click=move |_| open(id.clone())>
                             <span class="pic">{art.map(|a| view! { <img src=a alt="" loading="lazy" /> })}</span>
-                            <span><b>{g.title.clone()}</b><small>{format!("{}, {}", g.genre(), place(&g).to_lowercase().replace("steam", "Steam").replace("epic", "Epic").replace("xbox", "Xbox"))}</small></span>
+                            <span><b>{g.title.clone()}{crate::join::tag(c, &g)}</b><small>{format!("{}, {}", g.genre(), place(&g).to_lowercase().replace("steam", "Steam").replace("epic", "Epic").replace("xbox", "Xbox"))}</small></span>
                             <em>{hours(g.minutes())}</em>
                         </button>
                     }
@@ -213,7 +213,7 @@ fn Tracker() -> impl IntoView {
             <div class="row"><div><b>{when}</b><small>{move || format!("{} games from your tracker. Changes go up a few seconds after you make them.", l.with(|l| l.games))}</small></div>
                 <button class="btn" class:spin=move || l.with(|l| l.busy) disabled=move || l.with(|l| l.busy) on:click=move |_| api::send("sync", S { now: true })><span class="ico" inner_html=svg("sync")></span>"Sync now"</button></div>
             {bad}
-            <div class="row"><div><b>"Games you haven't tracked"</b><small>"Phoenix never adds these by itself. Open a game and press Add to your tracker."</small></div></div>
+            <div class="row"><div><b>"Games you haven't tracked"</b><small>"They carry a small blue bookmark. Phoenix never adds one by itself, and always asks you how."</small></div></div>
             <div class="row"><div><b>"Unlink this PC"</b><small>"Syncing stops. Nothing is deleted from your tracker. Games on this PC keep their notes and scores."</small></div><button class="btn" on:click=move |_| api::send("unlink", api::None_ {})>"Unlink"</button></div>
         }.into_any(),
     }

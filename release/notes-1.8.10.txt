@@ -1,0 +1,3 @@
+Games that aren't in your tracker carry a small blue bookmark
+Adding a game to your tracker always asks how: name, progress, score and favourite
+Endless is a new progress next to Live, for games without a finish line

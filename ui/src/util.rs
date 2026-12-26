@@ -17,6 +17,7 @@ pub fn path(k: &str) -> &'static str {
         "max" => r#"<rect x="6" y="6" width="12" height="12" rx="2"/>"#,
         "chevL" => r#"<path d="m15 6-6 6 6 6"/>"#,
         "chevR" => r#"<path d="m9 6 6 6-6 6"/>"#,
+        "loose" => r#"<path stroke-linejoin="round" d="M6 4h12v16l-6-4.500L6 20z"/><path d="M12 7v5.500M9.250 9.750h5.500"/>"#,
         "back" => r#"<path d="M10 6l-6 6 6 6M4 12h16"/>"#,
         "fit" => r#"<path d="M4 9V4h5M20 15v5h-5M15 4h5v5M9 20H4v-5"/>"#,
         "heart" => r#"<path d="M12 20s-7-4.4-7-10a4 4 0 0 1 7-2.6A4 4 0 0 1 19 10c0 5.6-7 10-7 10z"/>"#,
@@ -101,7 +102,7 @@ pub fn with_own<'a>(names: impl Iterator<Item = &'a str>) -> Vec<&'static str> {
     l.extend(last);
     l
 }
-pub const PROGRESS: [&str; 7] = ["Playing", "Live", "Finished", "Paused", "Not started", "Watching", "Abandoned"];
+pub const PROGRESS: [&str; 8] = ["Playing", "Live", "Endless", "Finished", "Paused", "Not started", "Watching", "Abandoned"];
 pub const STORES: [&str; 6] = ["Steam", "Epic", "Xbox", "Riot", "Your own", "Tracker"];
 
 pub fn color(k: &str) -> &'static str {
@@ -123,6 +124,7 @@ pub fn color(k: &str) -> &'static str {
         "Casual" => "#f0a3dc",
         "Playing" => "#6f9dff",
         "Live" => "#45cf8b",
+        "Endless" => "#e58cca",
         "Finished" => "#f3c04b",
         "Paused" => "#e8806a",
         "Watching" => "#b79cf2",
@@ -228,7 +230,7 @@ pub fn roster<'a>(games: &'a [Game], hide_un: bool, crowd: u32, off: &[String], 
     // a game picked in the search is shown whatever its kind
     let mut v: Vec<&Game> = games.iter().filter(|g| !g.hidden && (pins.contains(&g.id) || !off.iter().any(|k| g.is_kind(k, t)))).collect();
     // the tracker's current games come before old ones that were merely played a lot
-    let rank = |g: &Game| (g.installed, g.site > 0 && matches!(g.status.as_str(), "Playing" | "Paused" | "Live" | "Planned"), g.site > 0, g.minutes());
+    let rank = |g: &Game| (g.installed, g.site > 0 && matches!(g.status.as_str(), "Playing" | "Paused" | "Live" | "Endless" | "Planned"), g.site > 0, g.minutes());
     v.sort_by(|a, b| rank(b).cmp(&rank(a)).then(a.title.cmp(&b.title)));
     let on = v.iter().filter(|g| g.installed).count();
     let away = |g: &Game| !g.installed && g.site > 0;

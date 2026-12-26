@@ -185,11 +185,11 @@ pub fn Edit() -> impl IntoView {
         let times = Memo::new(move |_| me.with(|m| m.times_played.to_string()));
         let note = Memo::new(move |_| me.with(|m| s(&m.notes)));
         let ten = Memo::new(move |_| me.with(|m| m.score == Some(10.0)));
-        let live = Memo::new(move |_| me.with(|m| m.status == "Live"));
+        let live = Memo::new(move |_| me.with(|m| matches!(m.status.as_str(), "Live" | "Endless")));
         view! {
             <div class="ef"><span>"Progress"</span><div class="chips" role="group" aria-label="Progress">
                 {move || crate::card::STATES.into_iter().skip(tracked() as usize).map(|(t, v)| view! {
-                    <button class="chip" aria-pressed=move || me.with(|m| m.status == v).to_string() on:click=move |_| me.update(|m| { m.status = v.into(); m.active &= v == "Live" })>{t}</button>
+                    <button class="chip" aria-pressed=move || me.with(|m| m.status == v).to_string() on:click=move |_| me.update(|m| { m.status = v.into(); m.active &= matches!(v, "Live" | "Endless") })>{t}</button>
                 }).collect_view()}
             </div></div>
             {move || (live.get() && tracked()).then(|| view! { <Tick label="Playing it these days" on=Signal::derive(move || me.with(|m| m.active)) set=Callback::new(move |v| me.update(|m| m.active = v)) /> })}

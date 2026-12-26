@@ -273,7 +273,7 @@ impl Game {
     pub fn done(&self) -> Option<f64> {
         match self.status.as_str() {
             "Finished" => Some(1.0),
-            _ if self.main_h > 0.0 && self.status != "Live" => Some((self.hours() / self.main_h as f64).min(0.99)),
+            _ if self.main_h > 0.0 && !matches!(self.status.as_str(), "Live" | "Endless") => Some((self.hours() / self.main_h as f64).min(0.99)),
             _ => None,
         }
     }
@@ -335,6 +335,7 @@ impl Game {
             "Playing" => "Playing",
             "Paused" => "Paused",
             "Live" => "Live",
+            "Endless" => "Endless",
             "Watching" => "Watching",
             "Abandoned" => "Abandoned",
             "Planned" => "Not started",

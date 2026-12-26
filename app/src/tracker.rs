@@ -75,6 +75,7 @@ pub fn to_site(s: &str) -> &'static str {
     match s {
         "Playing" | "Paused" => "ongoing",
         "Live" => "live",
+        "Endless" => "endless",
         "Finished" => "finished",
         "Planned" => "planned",
         "Watching" => "watching",
@@ -86,6 +87,7 @@ fn from_site(s: &str) -> &'static str {
     match s {
         "ongoing" => "Playing",
         "live" => "Live",
+        "endless" => "Endless",
         "finished" => "Finished",
         "planned" => "Planned",
         "watching" => "Watching",
@@ -537,7 +539,8 @@ pub fn sync(st: &Store) -> Result<(), String> {
     let _busy = st.syncing.lock().unwrap();
     let Some(key) = st.key.lock().unwrap().clone() else { return Ok(()) };
     let r: Result<(), String> = (|| {
-        let v = call("GET", "/library", Some(&key), None, 40)?;
+        // without this the website says Live, for versions that don't know Endless
+        let v = call("GET", "/library?endless=1", Some(&key), None, 40)?;
         let list: Vec<Entry> = serde_json::from_value(v["entries"].clone()).map_err(|_| "Your tracker sent something Phoenix couldn't read.")?;
         let mut p = reconcile(&mut st.data.lock().unwrap(), &list);
         // the website takes up to 1000 at a time
@@ -600,7 +603,7 @@ fn apply(g: &mut Game, m: &Map<String, Value>) {
         }
     }
     g.gold &= g.score == Some(10.0);
-    g.active &= g.status == "Live";
+    g.active &= matches!(g.status.as_str(), "Live" | "Endless");
 }
 
 /// Saves edits: `mine` is the player's side, `game` the game's own details. Only changed fields are in there.
@@ -673,39 +676,63 @@ fn untie(g: &mut Game) {
     g.own_art = false;
 }
 
-/// Puts a game that is only on this PC into the tracker too.
-pub fn add(app: &AppHandle, id: &str) -> Result<(), String> {
+/// What the player said about how a game goes into the tracker.
+#[derive(Clone, Debug, Deserialize)]
+pub struct Entering {
+    pub title: String,
+    pub status: String,
+    pub score: Option<f32>,
+    pub fav: bool,
+}
+impl Entering {
+    /// The game for the website, then the player's own side of it. A score or heart that wasn't given leaves the website's alone.
+    fn bodies(&self, steam: u32) -> Result<(Value, Value), String> {
+        let (title, status) = (self.title.trim(), to_site(&self.status));
+        if title.is_empty() {
+            return Err("A game needs a name.".into());
+        }
+        if status.is_empty() {
+            return Err("Pick how far you are first.".into());
+        }
+        let mut game = json!({"title": title.chars().take(200).collect::<String>(), "status": status});
+        if steam > 0 {
+            game["steamAppid"] = json!(steam);
+        }
+        let mut mine = json!({"status": status});
+        if let Some(s) = self.score {
+            mine["score"] = json!(s);
+        }
+        if self.fav {
+            mine["favorite"] = json!(true);
+        }
+        Ok((game, mine))
+    }
+}
+/// Puts a game that is only on this PC into the tracker too, the way the player said.
+pub fn add(app: &AppHandle, id: &str, how: Entering) -> Result<(), String> {
     let st = app.state::<Store>();
     let key = st.key.lock().unwrap().clone().ok_or("Link this PC to your tracker first.")?;
-    let (title, steam, status) = {
-        let d = st.data.lock().unwrap();
-        let g = crate::shown(&d).into_iter().find(|g| g.id == id).ok_or("That game isn't in the list any more.")?;
-        let s = match to_site(&g.status) {
-            "" => match g.progress(unix()) {
-                "Live" => "live",
-                "Not started" => "planned",
-                _ => "ongoing",
-            },
-            s => s,
-        };
-        (g.title.clone(), g.steam_id, s)
-    };
-    let mut body = json!({"title": title, "status": status});
-    if steam > 0 {
-        body["steamAppid"] = json!(steam);
-    }
-    let v = call("POST", "/games", Some(&key), Some(body), 40)?;
+    let steam = crate::shown(&st.data.lock().unwrap()).into_iter().find(|g| g.id == id).ok_or("That game isn't in the list any more.")?.steam_id;
+    let (game, mine) = how.bodies(steam)?;
+    let v = call("POST", "/games", Some(&key), Some(game), 40)?;
     let n = v["gameId"].as_u64().ok_or("Your tracker didn't answer as expected.")? as u32;
     {
         let mut d = st.data.lock().unwrap();
         if d.games.iter().any(|g| g.site == n && g.src != "Tracker" && g.id != id) {
             return Err("Your tracker already has this game, tied to another copy on this PC.".into());
         }
+        d.bases.remove(id);
         if let Some(g) = d.games.iter_mut().find(|g| g.id == id) {
             g.site = n;
+            g.status = how.status.clone();
+            g.score = how.score;
+            g.fav = how.fav;
         }
     }
+    // a game the website had already would keep its old progress otherwise
+    let told = call("PUT", &format!("/library/{n}"), Some(&key), Some(mine), 30);
     sync(&st)?;
+    told?;
     let app = app.clone();
     std::thread::spawn(move || {
         // prices and details take the website a while
@@ -855,6 +882,32 @@ mod tests {
         let mut d = data(vec![game("steam:1", "Prey", 1)]);
         reconcile(&mut d, &[entry(9, "Prey", 2)]);
         assert_eq!((d.games.len(), d.games[0].site), (2, 0));
+    }
+
+    #[test]
+    fn a_game_goes_in_the_way_the_player_said() {
+        let e = Entering { title: " Hades ".into(), status: "Paused".into(), score: Some(8.5), fav: false };
+        let (game, mine) = e.bodies(7).unwrap();
+        assert_eq!(game, json!({"title": "Hades", "status": to_site("Paused"), "steamAppid": 7}));
+        assert_eq!(mine, json!({"status": to_site("Paused"), "score": 8.5}));
+        assert!(Entering { status: String::new(), ..e.clone() }.bodies(0).is_err() && Entering { title: " ".into(), ..e }.bodies(0).is_err());
+        for s in ["Playing", "Live", "Endless", "Paused", "Finished", "Planned", "Watching", "Abandoned"] {
+            assert!(!to_site(s).is_empty(), "{s}");
+        }
+    }
+
+    #[test]
+    fn endless_goes_both_ways() {
+        // it was Live as far as Phoenix knew
+        let mut d = data(vec![game("steam:7", "Factorio", 7)]);
+        let e = |s: &str| Entry { status: s.into(), ..entry(1, "Factorio", 7) };
+        reconcile(&mut d, &[e("live")]);
+        assert_eq!(d.games[0].status, "Live");
+        assert!(reconcile(&mut d, &[e("endless")]).games.is_empty());
+        assert_eq!(d.games[0].status, "Endless");
+        reconcile(&mut d, &[e("live")]);
+        d.games[0].status = "Endless".into();
+        assert_eq!(reconcile(&mut d, &[e("live")]).games, vec![json!({"gameId": 1, "status": "endless"})]);
     }
 
     #[test]

@@ -103,7 +103,7 @@ pub fn Note(g: Memo<Game>) -> impl IntoView {
     }
 }
 
-pub const STATES: [(&str, &str); 8] = [("Auto", ""), ("Playing", "Playing"), ("Live", "Live"), ("Paused", "Paused"), ("Finished", "Finished"), ("Planned", "Planned"), ("Watching", "Watching"), ("Abandoned", "Abandoned")];
+pub const STATES: [(&str, &str); 9] = [("Auto", ""), ("Playing", "Playing"), ("Live", "Live"), ("Endless", "Endless"), ("Paused", "Paused"), ("Finished", "Finished"), ("Planned", "Planned"), ("Watching", "Watching"), ("Abandoned", "Abandoned")];
 
 #[component]
 pub fn Mine(g: Memo<Game>) -> impl IntoView {
@@ -133,27 +133,16 @@ pub fn Mine(g: Memo<Game>) -> impl IntoView {
 #[component]
 pub fn Tracked(g: Memo<Game>) -> impl IntoView {
     let c = ctx();
-    let busy = RwSignal::new(false);
-    let on = Memo::new(move |_| c.snap.with(|s| s.link.on));
+    let on = Memo::new(move |_| c.linked());
     let there = Memo::new(move |_| g.with(|g| g.site > 0));
-    let add = move |_| {
-        busy.set(true);
-        let id = g.with_untracked(|g| g.id.clone());
-        leptos::task::spawn_local(async move {
-            match api::call::<()>("track", api::Id { id }).await {
-                Ok(()) => c.say("Added to your tracker."),
-                Err(e) => c.fail(&e),
-            }
-            let _ = busy.try_set(false);
-        });
-    };
+    let add = move |_| c.join.set(Some(g.with_untracked(|g| g.id.clone())));
     let open = move |_| api::send("open_tracker", api::Id { id: g.with_untracked(|g| g.id.clone()) });
     move || on.get().then(|| view! {
         <h5>"Your tracker"</h5>
         {if there.get() {
             view! { <button class="btn wide" on:click=open><span class="ico" inner_html=svg("check")></span>"In your tracker, open its page"</button> }.into_any()
         } else {
-            view! { <button class="btn wide" class:spin=move || busy.get() disabled=move || busy.get() on:click=add><span class="ico" inner_html=move || svg(if busy.get() { "sync" } else { "add" })></span>{move || if busy.get() { "Adding…" } else { "Add to your tracker" }}</button> }.into_any()
+            view! { <button class="btn wide" on:click=add><span class="ico" inner_html=svg("add")></span>"Add to your tracker"</button> }.into_any()
         }}
     })
 }
@@ -213,6 +202,7 @@ pub fn Card() -> impl IntoView {
                     <div class="cin">
                         {head}
                         <div class="tsc">
+                            <crate::join::Loose g=g />
                             <Playing g=g />
                             <Alive g=g />
                             {about}

@@ -117,7 +117,7 @@ impl Taste {
 /// Every genre with games that have an end and were started. Genres with a single game say little, so they come last.
 fn tastes(games: &[Game]) -> Vec<Taste> {
     let mut v: Vec<Taste> = branches(games).into_iter().map(|k| Taste { genre: k, ..Default::default() }).collect();
-    for g in games.iter().filter(|g| !g.hidden && !g.live() && g.status != "Live") {
+    for g in games.iter().filter(|g| !g.hidden && !g.live() && !matches!(g.status.as_str(), "Live" | "Endless")) {
         let Some(t) = v.iter_mut().find(|t| t.genre == g.genre()) else { continue };
         let me = (g.id.clone(), g.title.clone());
         if finished(g) {

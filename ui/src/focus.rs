@@ -9,7 +9,7 @@ use shared::*;
 use std::time::Duration;
 use wasm_bindgen::JsCast;
 
-const SHELVES: [&str; 7] = ["Playing", "Live", "Paused", "Not started", "Finished", "Not on this PC", "Wishlist"];
+const SHELVES: [&str; 7] = ["Playing", "Live and endless", "Paused", "Not started", "Finished", "Not on this PC", "Wishlist"];
 
 /// Which stretch of the bar at the bottom a game belongs to.
 fn shelf(g: &Game, t: i64) -> usize {
@@ -17,7 +17,7 @@ fn shelf(g: &Game, t: i64) -> usize {
         "Watching" => 6,
         _ if !g.installed => if quest::waiting(g, t / 86400) && g.minutes() == 0 { 6 } else { 5 },
         "Finished" => 4,
-        "Live" => 1,
+        "Live" | "Endless" => 1,
         _ if g.live() && g.minutes() > 0 => 1,
         "Paused" => 2,
         "Not started" | "Abandoned" => 3,
@@ -276,6 +276,7 @@ pub fn Focus() -> impl IntoView {
         view! {
             {words}
             <p>{move || match playing.get().as_deref() { Some("on") => "Playing now".into(), Some(_) => "Running, the clock is waiting".into(), None => line.get() }}{move || g.with(|g| weight(g, None)).map(|(n, t)| format!(". {n} {t}"))}</p>
+            <crate::join::Loose g=g />
             <crate::friends::Playing g=g />
             <div class="fac"><Act g=g word="Play" /><button class="flk" on:click=move |_| c.open(Panel::Study)>"Details"</button></div>
         }

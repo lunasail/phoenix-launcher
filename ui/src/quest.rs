@@ -36,7 +36,7 @@ pub fn group(g: &Game, t: i64) -> usize {
         "Finished" => 3,
         "Watching" => 5,
         _ if !g.installed => if waiting(g, t / 86400) && g.minutes() == 0 { 5 } else { 4 },
-        "Live" => 1,
+        "Live" | "Endless" => 1,
         _ if g.live() => 1,
         "Not started" | "Abandoned" => 2,
         _ => 0,
@@ -269,6 +269,7 @@ pub fn Quest() -> impl IntoView {
                 <span><b>{g.title.clone()}</b><small>{move || time.get().map(|s| format!("{} playing", hms(s))).unwrap_or(text.clone())}</small></span>
                 {done.map(|d| view! { <svg class="qpr" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9" /><circle class="v" cx="12" cy="12" r="9" pathLength="100" stroke-dasharray=format!("{:.0} 100", d * 100.0) transform="rotate(-90 12 12)" /></svg> })}
                 {move || friends::faces(id.with_value(|i| friends::on(c, i)))}
+                {crate::join::tag(c, &g)}
                 {g.gold.then(|| view! { <span class="ico gd" title="Gold" inner_html=svg("star")></span> })}
             </button>
         }
@@ -391,7 +392,7 @@ fn Detail(g: Memo<Game>, tab: RwSignal<usize>, follow: Memo<String>, track: Call
         let crit = Memo::new(move |_| g.with(|g| g.critic).max(det.with(|d| d.as_ref().map(|d| d.metacritic).unwrap_or(0))));
         let sheet = move || {
             let t = tab.get();
-            view! { <div class="qpg" role="tabpanel"><Playing g=g /><div class="cdi">{sheet(t, g, det, ext, cry)}</div></div> }
+            view! { <div class="qpg" role="tabpanel"><crate::join::Loose g=g /><Playing g=g /><div class="cdi">{sheet(t, g, det, ext, cry)}</div></div> }
         };
         view! {
             <div class="qdet">
@@ -658,6 +659,7 @@ fn Library() -> impl IntoView {
                 {move || g.with(|g| g.info.clone()).map(|i| view! { {(!i.dev.is_empty()).then(|| view! { <p class="by">{format!("by {}", i.dev)}</p> })}<p class="bt">{i.desc}</p> })}
                 <dl><div><dt>"Hours"</dt><dd>{move || g.with(|g| if g.minutes() > 0 { hours(g.minutes()).replace(" h", "") } else { "–".into() })}</dd></div><div><dt>"Critics"</dt><dd>{move || g.with(|g| if g.critic > 0 { g.critic.to_string() } else { "–".into() })}</dd></div><div><dt>"You"</dt><dd>{move || g.with(|g| g.score.map(|s| s.to_string()).unwrap_or("–".into()))}</dd></div></dl>
                 <p class="by">{move || g.with(place)}</p>
+                <crate::join::Loose g=g />
                 <div class="ba"><button class="btn" on:click=move |_| c.show(id.get_untracked())>"Open quest"</button><button class="btn" on:click=move |_| c.open(Panel::Edit)>"Edit"</button><Act g=g word="quest" /></div>
             </div>
         }
@@ -700,7 +702,7 @@ mod tests {
         let t = 20000 * 86400;
         let g = |status: &str, installed: bool, min: u64| Game { status: status.into(), installed, site_min: min, ..Default::default() };
         assert_eq!(group(&g("Playing", true, 60), t), 0);
-        assert_eq!(group(&g("Live", true, 60), t), 1);
+        assert_eq!((group(&g("Live", true, 60), t), group(&g("Endless", true, 60), t)), (1, 1));
         assert_eq!(group(&g("Planned", true, 0), t), 2);
         assert_eq!(group(&g("Finished", false, 60), t), 3);
         assert_eq!(group(&g("Playing", false, 60), t), 4);

@@ -152,7 +152,7 @@ pub fn line_up(games: &[&Game], first: &HashMap<String, i64>, t: i64) -> Vec<Ste
     let mut l: Vec<Step> = games
         .iter()
         .map(|g| {
-            let out = g.info.as_ref().map(|i| i.release).filter(|r| *r > 0 && *r < t && (g.minutes() > 0 || matches!(g.status.as_str(), "Finished" | "Playing" | "Paused" | "Live" | "Abandoned")));
+            let out = g.info.as_ref().map(|i| i.release).filter(|r| *r > 0 && *r < t && (g.minutes() > 0 || matches!(g.status.as_str(), "Finished" | "Playing" | "Paused" | "Live" | "Endless" | "Abandoned")));
             match first.get(&g.id) {
                 Some(f) => (g.id.clone(), *f, false),
                 None => (g.id.clone(), out.unwrap_or(0), out.is_some()),

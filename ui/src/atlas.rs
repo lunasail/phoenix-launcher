@@ -23,7 +23,7 @@ fn sea(g: &Game, t: i64) -> usize {
         1 => 1,
         3 => 2,
         5 => 4,
-        4 if g.minutes() > 0 => if g.live() || g.status == "Live" { 1 } else { 0 },
+        4 if g.minutes() > 0 => if g.live() || matches!(g.status.as_str(), "Live" | "Endless") { 1 } else { 0 },
         _ => 3,
     }
 }
@@ -596,7 +596,7 @@ pub fn Atlas() -> impl IntoView {
                     let (r, k) = (o.r, o.sea);
                     let pals = Memo::new(move |_| id.with_value(|i| crate::friends::on(c, i)));
                     view! { <g class="isl" class:off=move || me.with(|g| !g.installed) class:fg=k == 4 class:on=move || port.get().is_none() && c.sel.with(|s| id.with_value(|i| s == i)) role="button" aria-label=move || me.with(|g| format!("{}, {}", g.title, place(g))) transform=format!("translate({} {})", o.x, o.y)
-                        on:click=move |_| if !dragged.get_value() { port.set(None); c.sel.set(id.get_value()) } on:dblclick=move |_| c.start(me.get_untracked()) inner_html=move || me.with(|g| island(g, r, k)) + &crate::friends::boats(&pals.get(), r)></g> }
+                        on:click=move |e| if !dragged.get_value() { port.set(None); c.sel.set(id.get_value()); if crate::join::on_sign(&e) { c.join.set(Some(id.get_value())) } } on:dblclick=move |_| c.start(me.get_untracked()) inner_html=move || me.with(|g| island(g, r, k) + &if c.loose(g) { crate::join::sign(r * 0.72, r * 0.5) } else { String::new() }) + &crate::friends::boats(&pals.get(), r)></g> }
                 } />
                 <g class="port" on:click=move |_| if !dragged.get_value() { area(None) }><circle r="23"></circle>
                     <g style=move || format!("transform:rotate({:.0}deg)", needle.get()) class="ndl" inner_html=r##"<path d="M0 -16L4 0H-4Z" fill="#ff7a5a"/><path d="M0 16L4 0H-4Z" fill="#f3e6c0"/>"##></g>
@@ -640,7 +640,7 @@ fn Scroll(g: Memo<Game>, tab: RwSignal<usize>, inner: RwSignal<bool>) -> impl In
         view! {
             <div class="rib" role="tablist">{TABS.iter().enumerate().map(|(i, t)| view! { <button role="tab" aria-selected=move || (tab.get() == i).to_string() on:click=move |_| tab.set(i)>{*t}</button> }).collect_view()}</div>
             <div class="phd"><h4>{move || g.with(|g| g.title.clone())}</h4><span>{move || g.with(|g| format!("{}, {}. {}{}", SEAS[sea(g, now())].0, g.genre(), place(g), det.with(|d| weight(g, d.as_ref())).map(|(n, t)| format!(". {n} {t}")).unwrap_or_default()))}</span></div>
-            <div class="pbd"><crate::friends::Playing g=g />{move || { let t = tab.get(); view! { <div class="cdi">{leaf(t, g, det, ext)}</div> } }}</div>
+            <div class="pbd"><crate::join::Loose g=g /><crate::friends::Playing g=g />{move || { let t = tab.get(); view! { <div class="cdi">{leaf(t, g, det, ext)}</div> } }}</div>
             <div class="pft"><Act g=g word="Set sail" /><button class="btn" on:click=move |_| c.open(Panel::Edit)><span class="ico" inner_html=svg("note")></span>"Edit"</button>
                 <button class="ib fav" aria-label="Favourite" aria-pressed=move || g.with(|g| g.fav.to_string()) inner_html=svg("heart") on:click=move |_| g.with_untracked(|g| put(g.id.clone(), Patch { fav: Some(!g.fav), ..Default::default() }))></button></div>
         }
@@ -747,7 +747,7 @@ fn Harbour(q: RwSignal<String>) -> impl IntoView {
             <div class="hbl">
                 {move || { let l = list.get(); if l.is_empty() { view! { <p class="ds">"No island by that name."</p> }.into_any() } else { l.into_iter().map(|(k, g)| {
                     let id = StoredValue::new(g.id.clone());
-                    view! { <button class="ab" class:off=!g.installed class:on=move || c.sel.with(|s| id.with_value(|i| s == i)) on:focus=move |_| c.sel.set(id.get_value()) on:click=move |_| c.show(id.get_value()) style=format!("--c:{}", color(g.genre()))><i inner_html=svg(g.genre())></i><b>{g.title.clone()}</b><span>{SEAS[k].0}</span><em>{if g.minutes() > 0 { hours(g.minutes()) } else { "–".into() }}</em></button> }
+                    view! { <button class="ab" class:off=!g.installed class:on=move || c.sel.with(|s| id.with_value(|i| s == i)) on:focus=move |_| c.sel.set(id.get_value()) on:click=move |_| c.show(id.get_value()) style=format!("--c:{}", color(g.genre()))><i inner_html=svg(g.genre())></i><b>{g.title.clone()}{crate::join::tag(c, &g)}</b><span>{SEAS[k].0}</span><em>{if g.minutes() > 0 { hours(g.minutes()) } else { "–".into() }}</em></button> }
                 }).collect_view().into_any() } }}
             </div>
         </div>

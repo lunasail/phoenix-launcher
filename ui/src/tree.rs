@@ -1,4 +1,5 @@
 //! The Skill Tree itself.
+use crate::join;
 use crate::anim::*;
 use crate::layout::*;
 use crate::util::*;
@@ -57,7 +58,7 @@ pub fn plate(f: Form, w: f64, h: f64, q: f64) -> String {
     format!("M{:.1} {:.1}H{:.1}a{q} {q} 0 0 1 {q} {q}V{:.1}a{q} {q} 0 0 1 -{q} {q}H{:.1}a{q} {q} 0 0 1 -{q} -{q}V{:.1}a{q} {q} 0 0 1 {q} -{q}Z", -w + q, -h, w - q, h - q, -w + q, -h + q)
 }
 /// The drawing inside one node, centred on 0,0.
-fn art(g: &Game, dense: bool, mark: Option<char>, f: Form, season: Option<usize>, pals: &[Friend]) -> String {
+fn art(g: &Game, dense: bool, mark: Option<char>, f: Form, season: Option<usize>, pals: &[Friend], loose: bool) -> String {
     let (r, c, off) = (radius(g) + if mark.is_some() { 5.0 } else { 0.0 }, color(g.genre()), !g.installed);
     let h = hash(&g.id);
     let (hi, lo) = (mix(c, "#ffffff", 0.18 + (h % 5) as f64 * 0.05), mix(c, "#10143a", 0.38 + (h / 7 % 4) as f64 * 0.07));
@@ -93,6 +94,10 @@ fn art(g: &Game, dense: bool, mark: Option<char>, f: Form, season: Option<usize>
     if done {
         let (x, y) = wide.map(|(w, h)| (w - 3.0, -h + 3.0)).unwrap_or((r * 0.8, -r * 0.8));
         s += &format!(r##"<circle cx="{x:.1}" cy="{y:.1}" r="8" fill="#f3d27a"/><path d="M{:.1} {y:.1}l3 3 5 -5.5" stroke="#0d1122" stroke-width="2.5" fill="none"/>"##, x - 4.0);
+    }
+    if loose {
+        let (x, y) = wide.map(|(w, h)| (w - 3.0, h - 1.0)).unwrap_or((r * 0.8, r * 0.75));
+        s += &crate::join::sign(x, y);
     }
     s += &match wide {
         Some((w, h)) => friends::on_node(pals, -w + 7.0, -h),
@@ -659,8 +664,8 @@ pub fn Tree() -> impl IntoView {
                             <g class="nd" class:yet=move || yet.get() data-id=id tabindex="0" role="button" aria-label=move || g.with(|g| format!("{}, {}", g.title, place(g)))
                                 class:of=move || g.with(|g| !g.installed) class:on=move || c.sel.with(|s| *s == i1) class:in=move || inside.with(|s| s.as_ref().is_some_and(|s| s.contains(&i2)))
                                 class:boom=move || c.boom.with(|b| b.as_ref() == Some(&i3)) class:live=move || c.now.with(|n| n.as_ref().is_some_and(|n| n.id == i4))
-                                on:click=move |_| if !dragged.get_value() { c.sel.set(i5.clone()) } on:dblclick=move |_| c.start(g.get_untracked()) on:keydown=enter(Box::new(move || c.sel.set(i6.clone())))>
-                                <g class="ni" inner_html=move || g.with(|g| art(g, dense.get(), c.mark(g), c.form(g), season.get(), &pals.get()))></g>
+                                on:click=move |e| if !dragged.get_value() { c.sel.set(i5.clone()); if join::on_sign(&e) { c.join.set(Some(i5.clone())) } } on:dblclick=move |_| c.start(g.get_untracked()) on:keydown=enter(Box::new(move || c.sel.set(i6.clone())))>
+                                <g class="ni" inner_html=move || g.with(|g| art(g, dense.get(), c.mark(g), c.form(g), season.get(), &pals.get(), c.loose(g)))></g>
                             </g>
                         }
                     } />
@@ -672,8 +677,8 @@ pub fn Tree() -> impl IntoView {
                     view! {
                         <path class="orl" d={ let k = 146.0 / p.0.hypot(p.1).max(146.0); format!("M{:.1} {:.1}L{:.1} {:.1}", p.0 * k, p.1 * k, p.0, p.1) }></path>
                         <g class="nd orb" class:of=move || g.with(|g| !g.installed) class:on=move || c.sel.with(|s| *s == i1) style=format!("--n:{i}") transform=format!("translate({:.1} {:.1})", p.0, p.1) tabindex="0" role="button" aria-label=move || g.with(|g| format!("{}, {}", g.title, place(g)))
-                            on:click=move |_| if !dragged.get_value() { c.sel.set(i2.clone()) } on:dblclick=move |_| c.start(g.get_untracked()) on:keydown=enter(Box::new(move || c.sel.set(i3.clone())))>
-                            <g class="obi"><g class="ni" inner_html=move || g.with(|g| art(g, false, c.mark(g), c.form(g), None, &[]))></g></g>
+                            on:click=move |e| if !dragged.get_value() { c.sel.set(i2.clone()); if join::on_sign(&e) { c.join.set(Some(i2.clone())) } } on:dblclick=move |_| c.start(g.get_untracked()) on:keydown=enter(Box::new(move || c.sel.set(i3.clone())))>
+                            <g class="obi"><g class="ni" inner_html=move || g.with(|g| art(g, false, c.mark(g), c.form(g), None, &[], c.loose(g)))></g></g>
                         </g>
                     }
                 }).collect_view() })}</g>
@@ -696,13 +701,14 @@ pub fn Tree() -> impl IntoView {
     }
 }
 /// What can be taken off the tree: its name in the settings, its label and a few words about it.
-const KINDS: [(&str, &str, &str); 11] = [
+const KINDS: [(&str, &str, &str); 12] = [
     ("away", "Not installed", ""),
     ("Planned", "Planned", "Your wishlist"),
     ("soon", "Not out yet", ""),
     ("Watching", "Watching", ""),
     ("Playing", "Playing", ""),
     ("Live", "Live", ""),
+    ("Endless", "Endless", "No finish line"),
     ("Paused", "Paused", ""),
     ("Finished", "Finished", ""),
     ("Abandoned", "Abandoned", ""),
