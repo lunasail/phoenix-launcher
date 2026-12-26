@@ -93,9 +93,9 @@ fn kind_of(loader: &str) -> Option<u32> {
     KINDS.iter().find(|k| k.0 == loader).map(|k| k.1)
 }
 /// What a finished pack runs on: what was asked for, or else its newest.
-fn runs_on(p: &Pack, v: &Value) -> String {
+fn runs_on(p: &Pack, mcs: &[String], v: &Value) -> String {
     let all = || v["latestFilesIndexes"].as_array().into_iter().flatten();
-    let mc = if p.mc.is_empty() { all().map(|f| s(&f["gameVersion"])).max_by_key(|v| super::files::nums(v)).unwrap_or_default() } else { p.mc.clone() };
+    let mc = if let [one] = mcs { one.clone() } else { all().filter(|f| p.loader.is_empty() || kind_of(&p.loader).is_some_and(|k| f["modLoader"] == k)).map(|f| s(&f["gameVersion"])).filter(|v| mcs.is_empty() || mcs.contains(v)).max_by_key(|v| super::files::nums(v)).unwrap_or_default() };
     let l: Vec<&str> = if p.loader.is_empty() { KINDS.iter().filter(|k| all().any(|f| f["gameVersion"] == mc.as_str() && f["modLoader"] == k.1)).map(|k| k.0).collect() } else { vec![&p.loader] };
     super::rinth::on(&mc, &l)
 }
@@ -138,22 +138,25 @@ fn pack_category(c: &str) -> Result<Option<u64>, String> {
     }
     lock(&ALL).iter().find(|x| x.0.starts_with(name)).map(|x| Some(x.1)).ok_or("CurseForge doesn't sort its packs this way, so only Modrinth's are here.".into())
 }
-pub fn search(p: &Pack, kind: &str, text: &str, sort: &str, cats: &[String], skip: usize) -> Result<Hits, String> {
+/// `mcs` are the versions of the game it may be for, any when there are none.
+pub fn search(p: &Pack, mcs: &[String], kind: &str, text: &str, sort: &str, cats: &[String], skip: usize) -> Result<Hits, String> {
     // the dates it really sorts by
     let when = if sort == "newest" { "dateCreated" } else { "dateReleased" };
     // its own numbers: featured, most popular, most downloads, last updated, newest, best match
     let sort = match sort { "featured" => 1, "popular" => 2, "downloads" => 6, "updated" => 3, "newest" => 11, _ if !text.trim().is_empty() => 13, _ => 2 };
     let class = match kind { "resourcepack" => 12, "shader" => 6552, "modpack" => PACKS, _ => 6 };
-    if kind == "modpack" && p.mc.is_empty() && !p.loader.is_empty() {
-        return Err("CurseForge can only look for a loader together with a Minecraft version. Pick a version to see its packs too.".into());
+    if kind == "modpack" && mcs.is_empty() && !p.loader.is_empty() {
+        return Err("CurseForge can only look for a loader together with a Minecraft version. Pick a version too.".into());
     }
     let mut q = vec![("gameId", MINECRAFT.to_string()), ("classId", class.to_string()), ("sortField", sort.to_string()), ("sortOrder", "desc".into()), ("index", skip.min(9_970).to_string()), ("pageSize", "30".into())];
     let text: String = text.trim().chars().take(100).collect();
     if !text.is_empty() {
         q.push(("searchFilter", text));
     }
-    if !p.mc.is_empty() {
-        q.push(("gameVersion", p.mc.clone()));
+    match mcs {
+        [] => {}
+        [one] => q.push(("gameVersion", one.clone())),
+        l => q.push(("gameVersions", json!(l).to_string())),
     }
     if kind == "mod" {
         q.extend(loader(p).map(|l| ("modLoaderType", l.to_string())));
@@ -174,7 +177,7 @@ pub fn search(p: &Pack, kind: &str, text: &str, sort: &str, cats: &[String], ski
     }
     let v = ask("/mods/search", &q, None)?;
     // it never shows more than the first 10,000
-    Ok(Hits { cf: v["pagination"]["totalCount"].as_u64().unwrap_or(0).min(10_000), list: list(&v).map(|m| Hit { at: date(&s(&m[when])), on: if kind == "modpack" { runs_on(p, m) } else { String::new() }, ..hit(m) }).collect(), ..Default::default() })
+    Ok(Hits { cf: v["pagination"]["totalCount"].as_u64().unwrap_or(0).min(10_000), list: list(&v).map(|m| Hit { at: date(&s(&m[when])), on: if kind == "modpack" { runs_on(p, mcs, m) } else { String::new() }, ..hit(m) }).collect(), ..Default::default() })
 }
 /// CurseForge stops counting here, and shows nothing beyond it.
 const CAP: usize = 10_000;
@@ -254,16 +257,21 @@ fn guess(kinds: &[(u32, u64)], seen: &[Vec<u32>]) -> Option<u64> {
     let hits = seen.iter().flatten().filter(|c| kinds.iter().any(|k| k.0 == **c)).count();
     (seen.len() >= 200 && hits >= 100).then(|| kinds.iter().map(|k| k.1).sum::<u64>() * seen.len() as u64 / hits as u64)
 }
-/// Every version of a finished pack, or only those for one version of the game and one loader.
-pub fn pack_versions(pid: &str, mc: &str, loader: &str) -> Result<Vec<Ver>, String> {
+/// Every version of a finished pack, or only those for some versions of the game and one loader.
+pub fn pack_versions(pid: &str, mcs: &[String], loader: &str) -> Result<Vec<Ver>, String> {
     let n = num(pid).ok_or("That isn't on CurseForge.")?;
     let page = known(&[n])?.remove(&n).filter(|k| k.0 == PACKS).ok_or("That isn't a pack on CurseForge.")?.1;
-    let mut q = vec![("pageSize", "50".to_string())];
-    if !mc.is_empty() {
-        q.push(("gameVersion", mc.into()));
-    }
+    // it only takes one version at a time here
+    let mut got: Vec<(Option<&String>, Result<Value, String>)> = if mcs.is_empty() { vec![None] } else { mcs.iter().map(Some).collect() }.into_iter().map(|v| (v, Ok(Value::Null))).collect();
+    super::each(&mut got, 5, |x| {
+        let mut q = vec![("pageSize", "50".to_string())];
+        q.extend(x.0.map(|v| ("gameVersion", v.clone())));
+        x.1 = ask(&format!("/mods/{n}/files"), &q, None);
+    });
+    let got = got.into_iter().map(|x| x.1).collect::<Result<Vec<_>, _>>()?;
+    let mut seen = std::collections::HashSet::new();
     let want = loader.to_lowercase();
-    let mut l: Vec<Ver> = list(&ask(&format!("/mods/{n}/files"), &q, None)?).filter(|f| f["isServerPack"] != true).filter_map(|f| read(f, PACKS, &page)).filter(|v| v.file.ends_with(".zip") && (want.is_empty() || v.loaders.is_empty() || v.loaders.contains(&want))).collect();
+    let mut l: Vec<Ver> = got.iter().flat_map(list).filter(|f| f["isServerPack"] != true && seen.insert(f["id"].as_u64())).filter_map(|f| read(f, PACKS, &page)).filter(|v| v.file.ends_with(".zip") && (want.is_empty() || v.loaders.is_empty() || v.loaders.contains(&want))).collect();
     l.sort_by_key(|v| std::cmp::Reverse(v.at));
     Ok(l)
 }
@@ -357,13 +365,30 @@ pub fn fitting(p: &Pack, pid: &str) -> Result<Vec<Ver>, String> {
     }
     let mut l: Vec<Ver> = list(&ask(&format!("/mods/{n}/files"), &q, None)?).filter_map(|f| read(f, kind, &page)).filter(|v| suits(v, &mine)).collect();
     l.sort_by_key(|v| std::cmp::Reverse(v.at));
+    elsewhere(&mut l);
     Ok(l)
+}
+/// Files CurseForge doesn't hand out are taken from Modrinth where the very same ones are there for everyone.
+fn elsewhere(l: &mut [Ver]) {
+    let shas: Vec<String> = l.iter().filter(|v| v.url.is_empty()).map(|v| v.sha.to_lowercase()).collect();
+    if shas.is_empty() {
+        return;
+    }
+    // without an answer they are still there by hand
+    let there = super::rinth::same(&shas).unwrap_or_default();
+    for v in l.iter_mut().filter(|v| v.url.is_empty()) {
+        if let Some((url, sha)) = there.get(&v.sha.to_lowercase()) {
+            (v.url, v.sha) = (url.clone(), sha.clone());
+        }
+    }
 }
 pub fn by_ids(ids: &[String]) -> Result<Vec<Ver>, String> {
     let ids: Vec<u32> = ids.iter().filter_map(|i| num(i)).collect();
     let mut l: Vec<(&[u32], Result<Vec<Ver>, String>)> = ids.chunks(100).map(|c| (c, Ok(vec![]))).collect();
     super::each(&mut l, 5, |x| x.1 = ask("/mods/files", &[], Some(json!({ "fileIds": x.0 }))).and_then(|v| all(&v)));
-    Ok(l.into_iter().map(|x| x.1).collect::<Result<Vec<_>, _>>()?.concat())
+    let mut l = l.into_iter().map(|x| x.1).collect::<Result<Vec<_>, _>>()?.concat();
+    elsewhere(&mut l);
+    Ok(l)
 }
 /// Which files CurseForge knows, by their fingerprints.
 pub fn by_prints(prints: &[u32]) -> Result<Vec<(u32, Ver)>, String> {
@@ -440,7 +465,7 @@ fn open_at(url: &str, range: Option<(u64, u64)>) -> Result<ureq::http::Response<
     Err("CurseForge keeps this file in a place Phoenix doesn't know, so it wasn't fetched.".into())
 }
 
-pub fn about(p: Option<&Pack>, pid: &str, mc: &str, loader: &str) -> Result<About, String> {
+pub fn about(p: Option<&Pack>, pid: &str, mcs: &[String], loader: &str) -> Result<About, String> {
     let n = num(pid).ok_or("That isn't on CurseForge.")?;
     let (v, body) = std::thread::scope(|t| {
         let b = t.spawn(|| ask(&format!("/mods/{n}/description"), &[], None));
@@ -451,7 +476,7 @@ pub fn about(p: Option<&Pack>, pid: &str, mc: &str, loader: &str) -> Result<Abou
         return Err("That isn't for Minecraft.".into());
     }
     let h = hit(v);
-    let vers = match p { Some(p) => fitting(p, pid), None => pack_versions(pid, mc, loader) }.unwrap_or_default();
+    let vers = match p { Some(p) => fitting(p, pid), None => pack_versions(pid, mcs, loader) }.unwrap_or_default();
     let best = super::rinth::best(&vers);
     let mut needs = best.map(|b| projects(&b.needs.iter().map(|n| n.0.clone()).collect::<Vec<_>>()).unwrap_or_default()).unwrap_or_default();
     needs.truncate(30);
@@ -484,7 +509,7 @@ pub fn about(p: Option<&Pack>, pid: &str, mc: &str, loader: &str) -> Result<Abou
             links.push((t.into(), u.into()));
         }
     }
-    Ok(About { hit: h, body: md::html(body["data"].as_str().unwrap_or("")), pics: v["screenshots"].as_array().into_iter().flatten().take(12).map(|x| picture(&x["url"])).filter(|u| !u.is_empty()).collect(), needs, versions: vers.iter().take(8).map(|v| (v.name.clone(), v.at, v.kind.clone())).collect(), facts, links, fits: !vers.is_empty() })
+    Ok(About { hit: h, body: md::html(body["data"].as_str().unwrap_or("")), pics: v["screenshots"].as_array().into_iter().flatten().filter_map(|x| super::rinth::pair(picture(&x["url"]), String::new())).take(12).collect(), needs, versions: vers.iter().take(8).map(|v| (v.name.clone(), v.at, v.kind.clone())).collect(), facts, links, fits: !vers.is_empty() })
 }
 
 /// CurseForge's fingerprint: MurmurHash2 over everything but spaces and line ends.

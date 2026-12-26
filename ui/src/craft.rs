@@ -44,8 +44,10 @@ pub struct Desk {
     turn: StoredValue<u32>,
     /// Where the list was before a page opened on top of it
     scroll: StoredValue<i32>,
-    /// The version and loader a finished pack should be for, when the player chose any
-    want: RwSignal<(String, String)>,
+    /// The versions (any of them will do) and the loader a finished pack should be for, when the player chose some
+    want: RwSignal<(Vec<String>, String)>,
+    /// The pictures that are shown large, and which one it is
+    big: RwSignal<Option<(Vec<String>, usize)>>,
     /// What Find mods looks for
     kind: RwSignal<String>,
     /// What packs without shaders would need for them, by pack, and which were asked about
@@ -54,7 +56,7 @@ pub struct Desk {
 }
 impl Desk {
     pub fn new() -> Desk {
-        Desk { data: RwSignal::new(None), view: RwSignal::new(PACKS), at: RwSignal::new(String::new()), mods: RwSignal::new(vec![]), points: RwSignal::new(vec![]), trail: RwSignal::new(vec![]), bag: RwSignal::new(vec![]), plan: RwSignal::new(None), job: RwSignal::new(None), told: RwSignal::new(Default::default()), looking: RwSignal::new(false), looked: StoredValue::new(Default::default()), turn: StoredValue::new(0), scroll: StoredValue::new(0), want: RwSignal::new(Default::default()), kind: RwSignal::new("mod".into()), shade: RwSignal::new(Default::default()), asked: StoredValue::new(Default::default()) }
+        Desk { data: RwSignal::new(None), view: RwSignal::new(PACKS), at: RwSignal::new(String::new()), mods: RwSignal::new(vec![]), points: RwSignal::new(vec![]), trail: RwSignal::new(vec![]), bag: RwSignal::new(vec![]), plan: RwSignal::new(None), job: RwSignal::new(None), told: RwSignal::new(Default::default()), looking: RwSignal::new(false), looked: StoredValue::new(Default::default()), turn: StoredValue::new(0), scroll: StoredValue::new(0), want: RwSignal::new(Default::default()), big: RwSignal::new(None), kind: RwSignal::new("mod".into()), shade: RwSignal::new(Default::default()), asked: StoredValue::new(Default::default()) }
     }
     fn pack(&self) -> Option<Pack> {
         let at = self.at.get();
@@ -92,6 +94,10 @@ impl Desk {
             request_animation_frame(move || if let Some(e) = list() { e.set_scroll_top(y) });
         }
         true
+    }
+    /// The next large picture, or the one before. It goes round.
+    fn turn_to(&self, by: isize) {
+        self.big.update(|b| if let Some((l, i)) = b { *i = (*i as isize + by).rem_euclid(l.len().max(1) as isize) as usize })
     }
     fn toggle(&self, h: Hit) {
         self.bag.update(|b| match b.iter().position(|x| x.pid == h.pid) { Some(i) => drop(b.remove(i)), None => b.push(h) })
@@ -189,6 +195,28 @@ pub fn keys(c: Ctx, d: Desk, e: &web_sys::KeyboardEvent) -> bool {
         return false;
     }
     let on = document().active_element();
+    if d.big.with_untracked(|b| b.is_some()) {
+        match e.key().as_str() {
+            "Escape" => d.big.set(None),
+            "ArrowLeft" => d.turn_to(-1),
+            "ArrowRight" => d.turn_to(1),
+            // the page below isn't reachable meanwhile
+            "Tab" => if let Ok(l) = document().query_selector_all(".mc-big button") {
+                let n = l.length();
+                let at = (0..n).find(|i| l.get(*i).is_some_and(|x| on.as_ref().is_some_and(|o| x.is_same_node(Some(o.as_ref())))));
+                let to = match at { None => 0, Some(i) if e.shift_key() => (i + n - 1) % n, Some(i) => (i + 1) % n };
+                if let Some(b) = l.get(to).and_then(|b| b.dyn_into::<HtmlElement>().ok()) { let _ = b.focus(); }
+            },
+            // a real key presses the focused button by itself, a controller doesn't
+            "Enter" if !e.is_trusted() => if let Some(b) = on.and_then(|b| b.dyn_into::<HtmlElement>().ok()) { b.click() },
+            _ => {}
+        }
+        if !matches!(e.key().as_str(), "Enter" | " ") {
+            e.prevent_default()
+        }
+        e.stop_immediate_propagation();
+        return true;
+    }
     let typing = on.as_ref().is_some_and(|x| matches!(x.tag_name().as_str(), "INPUT" | "TEXTAREA" | "SELECT"));
     let way = match e.key().as_str() {
         "ArrowLeft" => Some((-1.0, 0.0)),
@@ -270,11 +298,15 @@ fn sites(h: &Hit) -> impl IntoView + use<> {
     view! { {(both || !cf).then(|| site(false))}{(both || cf).then(|| site(true))} }
 }
 /// A list that opens under its button. `wall` puts versions of the game in rows, one for each big one.
+/// With `many` it stays open, and `pick` hears about each one that is switched on or off. The empty one stands for none of them.
 #[component]
-fn Choose(label: &'static str, #[prop(into)] items: Signal<Vec<(String, String)>>, #[prop(into)] at: Signal<String>, pick: Callback<String>, #[prop(optional)] wall: bool, #[prop(optional)] flow: bool, #[prop(default = "Pick one")] none: &'static str) -> impl IntoView {
+fn Choose(label: &'static str, #[prop(into)] items: Signal<Vec<(String, String)>>, #[prop(into)] at: Signal<String>, pick: Callback<String>, #[prop(optional)] wall: bool, #[prop(optional)] flow: bool, #[prop(default = "Pick one")] none: &'static str, #[prop(optional)] many: Option<Signal<Vec<String>>>) -> impl IntoView {
     let open = RwSignal::new(false);
     let (btn, pop) = (NodeRef::<leptos::html::Button>::new(), NodeRef::<leptos::html::Div>::new());
-    let now = move || at.with(|a| items.with(|l| l.iter().find(|x| x.0 == *a).map(|x| x.1.clone()))).unwrap_or_else(|| none.into());
+    let on = move |k: &str| match many { Some(m) => m.with(|m| if k.is_empty() { m.is_empty() } else { m.iter().any(|x| x == k) }), None => at.with(|a| a == k) };
+    let names = move || many.filter(|m| m.with(|m| !m.is_empty())).map(|m| m.with(|m| items.with(|l| l.iter().filter(|x| m.contains(&x.0)).map(|x| x.1.clone()).collect::<Vec<_>>().join(", "))));
+    let short = move || many.and_then(|m| match m.with(|m| m.len()) { 0 => None, 1 => names(), n => Some(format!("{n} versions")) });
+    let now = move || short().or_else(|| at.with(|a| items.with(|l| l.iter().find(|x| x.0 == *a).map(|x| x.1.clone())))).unwrap_or_else(|| none.into());
     Effect::new(move |_| if open.get() {
         request_animation_frame(move || if let Some(p) = pop.get_untracked() {
             if let Some(b) = p.query_selector("[aria-pressed=true]").ok().flatten().or(p.query_selector("button").ok().flatten()).and_then(|b| b.dyn_into::<HtmlElement>().ok()) {
@@ -287,7 +319,7 @@ fn Choose(label: &'static str, #[prop(into)] items: Signal<Vec<(String, String)>
     });
     let one = move |(k, n): (String, String)| {
         let k2 = k.clone();
-        view! { <button class:chip=wall aria-pressed=move || at.with(|a| *a == k).to_string() on:click=move |_| { open.set(false); if let Some(b) = btn.get_untracked() { let _ = b.focus(); } pick.run(k2.clone()) }>{n}</button> }
+        view! { <button class:chip=wall aria-pressed=move || on(&k).to_string() on:click=move |_| { if many.is_none() { open.set(false); if let Some(b) = btn.get_untracked() { let _ = b.focus(); } } pick.run(k2.clone()) }>{n}</button> }
     };
     let list = move || {
         let l = items.get();
@@ -303,8 +335,8 @@ fn Choose(label: &'static str, #[prop(into)] items: Signal<Vec<(String, String)>
         rows.into_iter().map(|(b, l)| view! { <div class="mc-vw"><b aria-hidden="true">{b}</b><div>{l.into_iter().map(one).collect_view()}</div></div> }).collect_view().into_any()
     };
     view! { <div class="mc-dd" class:flow=flow>
-        <button node_ref=btn class="mc-dt" aria-expanded=move || open.get().to_string() on:click=move |_| open.update(|o| *o = !*o)><small>{label}</small><b>{now}</b><span class="ico" inner_html=svg("chevD")></span></button>
-        {move || open.get().then(|| view! { {(!flow).then(|| view! { <div class="mc-dx" on:click=move |_| open.set(false)></div> })}<div class="mc-dp" class:wall=wall role="group" aria-label=label node_ref=pop>{list}</div> })}
+        <button node_ref=btn class="mc-dt" aria-expanded=move || open.get().to_string() on:click=move |_| open.update(|o| *o = !*o)><small>{label}</small><b title=move || names()>{now}</b><span class="ico" inner_html=svg("chevD")></span></button>
+        {move || open.get().then(|| view! { {(!flow).then(|| view! { <div class="mc-dx" on:click=move |_| open.set(false)></div> })}<div class="mc-dp" class:wall=wall role="group" aria-label=label node_ref=pop>{many.map(|_| view! { <small class="mc-dn">"Choose as many as you like. You see what fits any of them."</small> })}{list}</div> })}
     </div> }
 }
 
@@ -413,6 +445,7 @@ fn Inner() -> impl IntoView {
         {move || d.job.get().map(|j| view! {
             <div class="mc-j" role="status"><div><b>{if j.step.is_empty() { j.what } else { j.step }}</b><small>{format!("{} %", (j.part * 100.0) as u32)}</small></div><div class="mc-bar"><i style:width=format!("{:.1}%", j.part * 100.0)></i></div>{(!j.note.is_empty()).then(|| view! { <small>{j.note}</small> })}<button class="btn" on:click=move |_| api::send("craft_stop", api::None_ {})>"Stop"</button></div>
         })}
+        {move || d.big.with(|b| b.is_some()).then(|| view! { <Large /> })}
     }
 }
 
@@ -651,16 +684,16 @@ fn cf_count(n: u64, rough: bool) -> String {
 fn words(l: &[(&str, &str)]) -> Vec<(String, String)> {
     l.iter().map(|(a, b)| (a.to_string(), b.to_string())).collect()
 }
-/// Only one of them is on.
-fn chips(label: &'static str, cls: &'static str, l: &'static [(&'static str, &'static str)], at: RwSignal<String>) -> impl IntoView {
-    view! { <div class=cls role="group" aria-label=label>{l.iter().map(|(k, n)| view! { <button class="chip" class:mcmr=*k == "mr" class:mccf=*k == "cf" aria-pressed=move || at.with(|x| x == k).to_string() on:click=move |_| at.set(k.to_string())>{*n}</button> }).collect_view()}</div> }
+/// One site at a time, on large buttons.
+fn one_site(at: Memo<String>, set: RwSignal<String>) -> impl IntoView {
+    view! { <div class="mc-two" role="group" aria-label="Where to look">{[("cf", "CurseForge"), ("mr", "Modrinth")].map(|(k, n)| view! { <button class:mccf=k == "cf" aria-pressed=move || at.with(|x| x == k).to_string() on:click=move |_| set.set(k.into())>{n}</button> }).collect_view()}</div> }
 }
 
-/// As many of them as wanted. `cf` says whether the ones only CurseForge has are there too.
-fn picks(label: &'static str, l: &'static [(&'static str, &'static str, bool)], at: RwSignal<Vec<String>>, cf: Signal<bool>) -> impl IntoView {
+/// As many of them as wanted. `cf` says whether the ones only CurseForge has are there too, and `mark` whether they are marked.
+fn picks(label: &'static str, l: &'static [(&'static str, &'static str, bool)], at: RwSignal<Vec<String>>, cf: Signal<bool>, mark: bool) -> impl IntoView {
     let on = kinds(l, at, cf);
     view! { <div class="mc-c small" role="group" aria-label=label title="Choose as many as you like. You see what fits all of them"><button class="chip" aria-pressed=move || on.with(|x| x.is_empty()).to_string() on:click=move |_| at.set(vec![])>"All"</button>
-        {move || l.iter().filter(|k| !k.2 || cf.get()).map(|(k, n, own)| view! { <button class="chip" class:mccf=*own title=own.then_some("Only on CurseForge") aria-pressed=move || on.with(|x| x.iter().any(|x| x == k)).to_string() on:click=move |_| at.update(|x| if let Some(i) = x.iter().position(|x| x == k) { x.remove(i); } else { x.push(k.to_string()) })>{*n}</button> }).collect_view()}</div> }
+        {move || l.iter().filter(|k| !k.2 || cf.get()).map(|(k, n, own)| view! { <button class="chip" class:mccf=*own && mark title=(*own && mark).then_some("Only on CurseForge") aria-pressed=move || on.with(|x| x.iter().any(|x| x == k)).to_string() on:click=move |_| at.update(|x| if let Some(i) = x.iter().position(|x| x == k) { x.remove(i); } else { x.push(k.to_string()) })>{*n}</button> }).collect_view()}</div> }
 }
 /// The chosen ones that count. The rest stay in mind while a site without them is shown.
 fn kinds(l: &'static [(&'static str, &'static str, bool)], at: RwSignal<Vec<String>>, cf: Signal<bool>) -> Memo<Vec<String>> {
@@ -709,14 +742,15 @@ fn Search(#[prop(into)] kind: Signal<String>, #[prop(into)] src: Signal<String>,
             })
         }, Duration::from_millis(wait));
     };
-    Effect::new(move |_| {
+    Effect::new(move |was: Option<()>| {
         kind.track();
         src.track();
         cat.track();
         d.at.track();
         d.want.track();
         sort.track();
-        load((0, 0), 0)
+        // several clicks in a row are one question
+        load((0, 0), if was.is_some() { 180 } else { 0 })
     });
     let ready = move || kind.with(|k| k == "modpack");
     let found = move |h: &Hits| match (h.total, h.cf) { (a, 0) if src.with(|s| s != "cf") => format!("{} on Modrinth", commas(a)), (0, b) => format!("{} on CurseForge", cf_count(b, b >= 10_000)), (a, b) => format!("{} on Modrinth, {} on CurseForge", commas(a), cf_count(b, b >= 10_000)) };
@@ -781,7 +815,7 @@ fn Find() -> impl IntoView {
         } else if kind.with(|k| k == "shader") && !can.get() {
             view! { <Shade find=true /> }.into_any()
         } else {
-            view! { {kind.with(|k| k == "mod").then(|| picks("Kind of mod", &CATS, cat, both))}
+            view! { {kind.with(|k| k == "mod").then(|| picks("Kind of mod", &CATS, cat, both, true))}
                 <Search kind=kind src=src cat=kinds(&CATS, cat, both) hint="Search" act=add />
                 {move || (src.with(|s| s == "cf")).then(|| view! { <div class="mc-r"><button class="lk" on:click=move |_| hand.set(true)>"Look on the website yourself"</button></div> })} }.into_any()
         }}
@@ -1005,7 +1039,7 @@ fn Contents(pid: String) -> impl IntoView {
                 <h5>"What's inside"</h5>
                 <dl class="f3">{facts.into_iter().filter(|(k, v)| v != "0" || *k == "Mods").map(|(k, v)| view! { <div><dt>{k}</dt><dd>{v}</dd></div> }).collect_view()}</dl>
                 {(gone > 0).then(|| view! { <div class="mc-say">{if gone == 1 { "CurseForge doesn't have one of its files any more, so the pack comes without it.".to_string() } else { format!("CurseForge doesn't have {gone} of its files any more, so the pack comes without them.") }}</div> })}
-                {(hand > 0).then(|| view! { <h5>{format!("By hand ({hand})")}</h5><p>"Their authors only allow downloads on CurseForge itself. When the rest is there, Phoenix opens each page. You press Download, and Phoenix puts the file in the pack."</p>{mine.into_iter().map(line).collect_view()} })}
+                {(hand > 0).then(|| view! { <h5>{format!("By hand ({hand})")}</h5><p>"Their authors only allow downloads on CurseForge itself, and Modrinth doesn't have the same files. When the rest is there, Phoenix opens each page. You press Download, and Phoenix puts the file in the pack."</p>{mine.into_iter().map(line).collect_view()} })}
                 <h5>{format!("Mod list ({n})")}</h5>
                 {(n > FEW).then(|| view! { <label class="qse"><span class="ico" inner_html=svg("find")></span><input type="search" placeholder="Search in this pack" aria-label="Search in this pack" spellcheck="false" on:input=move |e| q.set(event_target_value(&e)) /></label> })}
                 {move || { let l = shown.get(); let k = l.len(); let few = !all.get() && k > FEW;
@@ -1032,7 +1066,7 @@ fn About(which: Memo<Option<Which>>) -> impl IntoView {
         let (mc, loader) = if matches!(w, Which::Ready(_)) { d.want.get() } else { Default::default() };
         leptos::task::spawn_local(async move {
             let r = match &w {
-                Which::Mod(p) => api::call::<About>("craft_about", json!({ "id": if d.view.get_untracked() == NEW { String::new() } else { d.id() }, "pid": p, "mc": "", "loader": "" })).await,
+                Which::Mod(p) => api::call::<About>("craft_about", json!({ "id": if d.view.get_untracked() == NEW { String::new() } else { d.id() }, "pid": p, "mc": [], "loader": "" })).await,
                 Which::Ready(p) => api::call("craft_about", json!({ "id": "", "pid": p, "mc": mc, "loader": loader })).await,
                 Which::File(at, f) => api::call("craft_about_file", json!({ "id": d.id(), "at": at, "file": f })).await,
             };
@@ -1081,9 +1115,13 @@ fn About(which: Memo<Option<Which>>) -> impl IntoView {
         let sub = view! { <small>{if there { "In your pack" } else { "Not in your pack" }}</small> }.into_any();
         view! { <div class="mc-ln">{row(d, Which::Mod(h.pid.clone()), &h.icon, &h.title, sub)}</div> }
     };
-    let body = move |l: Vec<Block>| l.into_iter().map(|b| {
+    Effect::new(move |_| { which.track(); d.big.set(None) });
+    // `n` of the pictures come before the ones in the text
+    let body = move |l: Vec<Block>, all: StoredValue<Vec<String>>, mut n: usize| l.into_iter().map(|b| {
         if b.kind == "img" {
-            return view! { <img class="mc-pic" alt="" loading="lazy" draggable="false" src=b.runs.first().map(|r| r.link.clone()).unwrap_or_default() /> }.into_any();
+            let i = n;
+            n += 1;
+            return view! { <button class="mc-pic" aria-label="Show this picture large" on:click=move |_| d.big.set(Some((all.get_value(), i)))><img alt="" loading="lazy" draggable="false" src=b.runs.first().map(|r| r.link.clone()).unwrap_or_default() /></button> }.into_any();
         }
         let runs = b.runs.into_iter().map(|r| match (r.link.is_empty(), r.bold) {
             (false, _) => view! { <button class="mc-a" title=r.link.clone() on:click=move |_| web(r.link.clone())>{r.text}</button> }.into_any(),
@@ -1099,23 +1137,49 @@ fn About(which: Memo<Option<Which>>) -> impl IntoView {
             Some(Ok(a)) => {
                 let h = a.hit.clone();
                 let fits = a.fits;
+                let n = a.pics.len();
+                let all = StoredValue::new(a.pics.iter().map(|p| p.1.clone()).chain(a.body.iter().filter(|b| b.kind == "img").map(|b| b.runs.first().map(|r| r.link.clone()).unwrap_or_default())).collect::<Vec<_>>());
                 let by = move || { let me = mine.get(); d.mods.with(|l| me.iter().flat_map(|me| l.iter().filter(|m| m.uses(me))).take(12).cloned().collect::<Vec<_>>()) };
                 let cf = mine.get_untracked().map(|m| m.cf).filter(|n| *n > 0 && h.pid.is_empty());
                 view! {
                     <div class="mc-dh"><button class="btn" on:click=move |_| { d.back(); }>"Back"</button>{icon(&h.icon, &h.title)}<div><h3>{h.title.clone()}</h3><small class="mc-by">{(!h.pid.is_empty()).then(|| sites(&h))}<span>{if h.downloads > 0 { format!("{} downloads", many(h.downloads)) } else if h.by.is_empty() { "Read from the file itself".into() } else { format!("By {}", h.by) }}</span></small></div>{move || act(h.clone(), fits)}</div>
                     <div class="mc-s">{asked}
                         <p class="mc-wh">{a.hit.desc.clone()}</p>
-                        {(!a.pics.is_empty()).then(|| view! { <div class="mc-pics">{a.pics.into_iter().map(|p| view! { <img alt="Picture from the mod's page" loading="lazy" draggable="false" src=p /> }).collect_view()}</div> })}
+                        {(!a.pics.is_empty()).then(|| view! { <div class="mc-pics">{a.pics.into_iter().enumerate().map(|(i, p)| view! { <button aria-label=format!("Show picture {} of {n} large", i + 1) on:click=move |_| d.big.set(Some((all.get_value(), i)))><img alt="" loading="lazy" draggable="false" src=p.0 /></button> }).collect_view()}</div> })}
                         <h5>"At a glance"</h5><dl class="f3">{a.facts.into_iter().map(|(k, v)| view! { <div><dt>{k}</dt><dd>{v}</dd></div> }).collect_view()}</dl>
                         {match which.get_untracked() { Some(Which::Ready(p)) => Some(view! { <Contents pid=p /> }), _ => None }}
                         {(!a.needs.is_empty()).then(|| view! { <h5>"Needs"</h5>{a.needs.into_iter().map(mini).collect_view()} })}
                         {move || Some(by()).filter(|l| !l.is_empty()).map(|l| view! { <h5>"Used in your pack by"</h5>{l.into_iter().map(|m| { let w = if m.pid.is_empty() { Which::File(m.at.clone(), m.file.clone()) } else { Which::Mod(m.pid.clone()) }; view! { <div class="mc-ln">{row(d, w, &m.icon, &m.title, ().into_any())}</div> } }).collect_view()} })}
-                        {(!a.body.is_empty()).then(|| view! { <h5>"In the author's words"</h5><div class="mc-body">{body(a.body)}</div> })}
+                        {(!a.body.is_empty()).then(|| view! { <h5>"In the author's words"</h5><div class="mc-body">{body(a.body, all, n)}</div> })}
                         {(!a.versions.is_empty()).then(|| view! { <h5>"Versions"</h5><div class="mc-vs">{a.versions.into_iter().map(|(n, at, k)| view! { <span>{if k == "release" { n } else { format!("{n} ({k})") }}</span><span>{ago(at)}</span> }).collect_view()}</div> })}
                         <div class="mc-r">{cf.map(|n| view! { <button class="btn" title="Opens the page. Download a file there and Phoenix puts it in this pack" on:click=move |_| just(c, "craft_wait", json!({ "id": d.id(), "url": format!("https://www.curseforge.com/projects/{n}") }))>"Get another version by hand"</button> })}{a.links.into_iter().map(|(n, u)| view! { <button class="lk" title=u.clone() on:click=move |_| web(u.clone())>{n}</button> }).collect_view()}</div>
                     </div> }.into_any()
             }
         }}</div> })} }
+}
+
+/// A picture over the whole window. A click beside its buttons closes it.
+#[component]
+fn Large() -> impl IntoView {
+    let d = desk();
+    let at = Memo::new(move |_| d.big.with(|b| b.as_ref().and_then(|(l, i)| Some((l.get(*i)?.clone(), *i, l.len())))).unwrap_or_default());
+    let url = Memo::new(move |_| at.with(|a| a.0.clone()));
+    // nothing yet, there, or not to be had
+    let state = RwSignal::new(0u8);
+    Effect::new(move |_| { url.track(); state.set(0) });
+    let shut = NodeRef::<leptos::html::Button>::new();
+    let was = StoredValue::new_local(document().active_element().and_then(|e| e.dyn_into::<HtmlElement>().ok()));
+    Effect::new(move |_| if let Some(b) = shut.get() { let _ = b.focus(); });
+    on_cleanup(move || { was.try_with_value(|w| if let Some(w) = w { let _ = w.focus(); }); });
+    let step = move |by: isize| move |e: web_sys::MouseEvent| { e.stop_propagation(); d.turn_to(by) };
+    view! { <div class="mc-big" role="dialog" aria-modal="true" aria-label="Large picture" on:click=move |_| d.big.set(None)>
+        {move || match state.get() { 0 => Some("One moment…"), 2 => Some("This picture couldn't be loaded."), _ => None }.map(|t| view! { <p role="status">{t}</p> })}
+        // made anew for each one, so the last isn't there while the next one loads
+        {move || { let u = url.get(); (!u.is_empty()).then(|| view! { <img alt="" draggable="false" src=u class:on=move || state.get() == 1 on:load=move |_| state.set(1) on:error=move |_| state.set(2) /> }) }}
+        <button node_ref=shut class="ib" aria-label="Close" title="Close" inner_html=svg("x") on:click=move |e| { e.stop_propagation(); d.big.set(None) }></button>
+        {move || (at.with(|a| a.2) > 1).then(|| view! { <button class="ib l" aria-label="Picture before" title="Picture before" inner_html=svg("chevL") on:click=step(-1)></button><button class="ib r" aria-label="Next picture" title="Next picture" inner_html=svg("chevR") on:click=step(1)></button>
+            <small aria-live="polite">{move || at.with(|a| format!("{} of {}", a.1 + 1, a.2))}</small> })}
+    </div> }
 }
 
 // ---- new packs
@@ -1144,9 +1208,11 @@ fn New(which: Memo<Option<Which>>) -> impl IntoView {
     let pick = RwSignal::new((String::new(), String::new()));
     let name = RwSignal::new(String::new());
     let other = RwSignal::new(String::new());
-    let (src, feel) = (RwSignal::new(String::new()), RwSignal::new(Vec::<String>::new()));
+    let (site_, feel) = (RwSignal::new("cf".to_string()), RwSignal::new(Vec::<String>::new()));
     let curse = Memo::new(move |_| d.data.with(|x| x.as_ref().is_some_and(|x| x.curse)));
-    let both = Signal::derive(move || curse.get() && src.with(|s| s != "mr"));
+    // without a CurseForge key there is only the other one
+    let src = Memo::new(move |_| if curse.get() { site_.get() } else { "mr".into() });
+    let cf = Signal::derive(move || src.with(|s| s == "cf"));
     let versions = Signal::derive(move || all.with(|l: &Vec<String>| l.iter().map(|v| (v.clone(), v.clone())).collect::<Vec<_>>()));
     // one of them can be chosen, or none
     let any = |l: Vec<(String, String)>| [(String::new(), "Any".to_string())].into_iter().chain(l).collect::<Vec<_>>();
@@ -1182,9 +1248,9 @@ fn New(which: Memo<Option<Which>>) -> impl IntoView {
     });
     let bar = |n: Option<u64>, most: u64, cf: bool, rough: bool| n.map(|n| view! { <i class:mccf=cf style:width=format!("{:.1}%", (n as f64 / most as f64 * 100.0).max(1.0))></i><em>{cf_count(n, rough)}</em> });
     let left = move || if way.get() == 1 {
-        view! { {move || curse.get().then(|| chips("Where to look", "mc-c", &SITES, src))}{picks("Kind of pack", &FEELS, feel, both)}
-            <Search kind=Signal::derive(|| "modpack".to_string()) src=src cat=kinds(&FEELS, feel, both) hint="Search ready packs" act=ready>
-                <Choose label="Minecraft" wall=true items=Signal::derive(move || any(versions.get())) at=Signal::derive(move || d.want.get().0) pick=Callback::new(move |v| d.want.update(|w| w.0 = v)) />
+        view! { {move || curse.get().then(|| one_site(src, site_))}{picks("Kind of pack", &FEELS, feel, cf, false)}
+            <Search kind=Signal::derive(|| "modpack".to_string()) src=src cat=kinds(&FEELS, feel, cf) hint="Search ready packs" act=ready>
+                <Choose label="Minecraft" wall=true items=Signal::derive(move || any(versions.get())) at=Signal::derive(String::new) many=Signal::derive(move || d.want.get().0) pick=Callback::new(move |v: String| d.want.update(|w| if v.is_empty() { w.0.clear() } else if let Some(i) = w.0.iter().position(|x| *x == v) { w.0.remove(i); } else { w.0.push(v) })) />
                 <Choose label="Loader" items=Signal::derive(move || any(["NeoForge", "Forge", "Fabric", "Quilt"].map(|l| (l.to_string(), l.to_string())).to_vec())) at=Signal::derive(move || d.want.get().1) pick=Callback::new(move |v| d.want.update(|w| w.1 = v)) />
             </Search> }.into_any()
     } else {

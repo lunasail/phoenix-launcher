@@ -4,6 +4,7 @@ use serde_json::{json, Value};
 use sha1::Sha1;
 use sha2::{Digest, Sha512};
 use shared::craft::*;
+use std::collections::HashMap;
 use std::io::{Read, Write};
 use std::path::Path;
 use std::time::Duration;
@@ -51,6 +52,10 @@ pub fn clean(t: &str) -> String {
 fn picture(v: &Value) -> String {
     v.as_str().filter(|u| u.starts_with(CDN)).unwrap_or("").to_string()
 }
+/// A small picture and the large one behind it, which may be the same.
+pub fn pair(small: String, large: String) -> Option<(String, String)> {
+    match (small.is_empty(), large.is_empty()) { (true, true) => None, (true, _) => Some((large.clone(), large)), (_, true) => Some((small.clone(), small)), _ => Some((small, large)) }
+}
 pub fn date(t: &str) -> i64 {
     let day = shared::day(t.get(..10).unwrap_or("")).unwrap_or(0);
     let mut c = t.get(11..19).unwrap_or("").split(':').map(|x| x.parse::<i64>().unwrap_or(0));
@@ -70,15 +75,15 @@ pub fn loaders(p: &Pack) -> Vec<&'static str> {
     }
 }
 
-pub fn search(p: &Pack, kind: &str, text: &str, sort: &str, cats: &[String], skip: usize) -> Result<Hits, String> {
+/// `mcs` are the versions of the game it may be for, any when there are none.
+pub fn search(p: &Pack, mcs: &[String], kind: &str, text: &str, sort: &str, cats: &[String], skip: usize) -> Result<Hits, String> {
     let not = only_curse(kind == "modpack", cats);
     if !not.is_empty() {
         return Err(format!("Only CurseForge can filter by {}, so nothing from Modrinth is here.", not.join(" and ")));
     }
     let mut facets: Vec<Vec<String>> = vec![vec![format!("project_type:{kind}")]];
-    if !p.mc.is_empty() {
-        facets.push(vec![format!("versions:{}", p.mc)]);
-    }
+    // one list for all, so any of them will do
+    facets.push(mcs.iter().map(|v| format!("versions:{v}")).collect());
     if kind == "mod" {
         facets.push(loaders(p).iter().map(|l| format!("categories:{l}")).collect());
         facets.push(vec!["client_side:required".into(), "client_side:optional".into(), "client_side:unknown".into()]);
@@ -91,13 +96,13 @@ pub fn search(p: &Pack, kind: &str, text: &str, sort: &str, cats: &[String], ski
     facets.retain(|f| !f.is_empty());
     let v = get("/search", &[("query", text.trim().chars().take(100).collect()), ("facets", json!(facets).to_string()), ("index", sort.into()), ("offset", skip.to_string()), ("limit", "30".into())])?;
     let when = if sort == "newest" { "date_created" } else { "date_modified" };
-    let list = v["hits"].as_array().into_iter().flatten().map(|h| Hit { pid: s(&h["project_id"]), title: clean(&s(&h["title"])), desc: clean(&s(&h["description"])), icon: picture(&h["icon_url"]), downloads: h["downloads"].as_u64().unwrap_or(0), by: s(&h["author"]), at: date(&s(&h[when])), on: if kind == "modpack" { runs_on(p, h) } else { String::new() }, ..Default::default() }).collect();
+    let list = v["hits"].as_array().into_iter().flatten().map(|h| Hit { pid: s(&h["project_id"]), title: clean(&s(&h["title"])), desc: clean(&s(&h["description"])), icon: picture(&h["icon_url"]), downloads: h["downloads"].as_u64().unwrap_or(0), by: s(&h["author"]), at: date(&s(&h[when])), on: if kind == "modpack" { runs_on(p, mcs, h) } else { String::new() }, ..Default::default() }).collect();
     Ok(Hits { total: v["total_hits"].as_u64().unwrap_or(0), list, ..Default::default() })
 }
 /// What a finished pack runs on: what was asked for, or else its newest.
-fn runs_on(p: &Pack, h: &Value) -> String {
+fn runs_on(p: &Pack, mcs: &[String], h: &Value) -> String {
     let has = |k: &str| h["categories"].as_array().is_some_and(|c| c.iter().any(|x| x == k));
-    let mc = if p.mc.is_empty() { h["versions"].as_array().into_iter().flatten().map(s).filter(|v| v.starts_with(|c: char| c.is_ascii_digit()) && v.chars().all(|c| c.is_ascii_digit() || c == '.')).max_by_key(|v| super::files::nums(v)).unwrap_or_default() } else { p.mc.clone() };
+    let mc = h["versions"].as_array().into_iter().flatten().map(s).filter(|v| if mcs.is_empty() { v.starts_with(|c: char| c.is_ascii_digit()) && v.chars().all(|c| c.is_ascii_digit() || c == '.') } else { mcs.contains(v) }).max_by_key(|v| super::files::nums(v)).unwrap_or_default();
     let l: Vec<&str> = if p.loader.is_empty() { super::LOADERS.into_iter().filter(|l| has(&l.to_lowercase())).collect() } else { vec![&p.loader] };
     on(&mc, &l)
 }
@@ -191,14 +196,14 @@ pub fn runs(v: &Ver, downloads: u64) -> Vec<(String, String)> {
     let l: Vec<&str> = super::LOADERS.into_iter().filter(|n| v.loaders.iter().any(|l| l.eq_ignore_ascii_case(n))).collect();
     vec![("Minecraft".into(), mc), ("Loader".into(), if !l.is_empty() { l.join(" or ") } else if old { "Forge".into() } else { "Not given".into() }), ("Downloads".into(), commas(downloads))]
 }
-/// Every version of a finished pack, or only those for one version of the game and one loader.
-pub fn pack_versions(pid: &str, mc: &str, loader: &str) -> Result<Vec<Ver>, String> {
+/// Every version of a finished pack, or only those for some versions of the game and one loader.
+pub fn pack_versions(pid: &str, mcs: &[String], loader: &str) -> Result<Vec<Ver>, String> {
     if !safe(pid) {
         return Err("That isn't a pack on Modrinth.".into());
     }
     let mut q = vec![("include_changelog", "false".to_string())];
-    if !mc.is_empty() {
-        q.push(("game_versions", json!([mc]).to_string()));
+    if !mcs.is_empty() {
+        q.push(("game_versions", json!(mcs).to_string()));
     }
     if !loader.is_empty() {
         q.push(("loaders", json!([loader.to_lowercase()]).to_string()));
@@ -222,6 +227,22 @@ pub fn by_files(shas: &[String]) -> Result<Vec<(String, Ver)>, String> {
         out.extend(v.as_object().into_iter().flatten().filter_map(|(h, v)| Some((h.clone(), Ver::read(v)?))));
     }
     Ok(out)
+}
+/// Where Modrinth has the very same files, by their SHA-1: the address, and the SHA-512 to check them with.
+pub fn same(shas: &[String]) -> Result<HashMap<String, (String, String)>, String> {
+    let mut out = HashMap::new();
+    for c in shas.chunks(400) {
+        out.extend(places(&post("/version_files", &json!({"hashes": c, "algorithm": "sha1"}))?));
+    }
+    Ok(out)
+}
+fn places(v: &Value) -> Vec<(String, (String, String))> {
+    v.as_object().into_iter().flatten().filter_map(|(h, v)| {
+        // a version can have several files, and only this one will do
+        let f = v["files"].as_array()?.iter().find(|f| f["hashes"]["sha1"].as_str().is_some_and(|x| x.eq_ignore_ascii_case(h)))?;
+        let (url, sha) = (s(&f["url"]), s(&f["hashes"]["sha512"]));
+        (url.starts_with(CDN) && sha.len() == 128).then(|| (h.to_lowercase(), (url, sha)))
+    }).collect()
 }
 /// The newest version for each file.
 pub fn newer(p: &Pack, shas: &[String]) -> Result<Vec<(String, Ver)>, String> {
@@ -305,14 +326,20 @@ pub fn fetch_ver(v: &Ver, dir: &Path, each: &dyn Fn(u64) -> bool) -> Result<(), 
     if !plain(&v.file) {
         return Err(format!("{} has a file name Windows can't take.", v.name));
     }
-    if super::curse::is(&v.vid) {
+    // some of CurseForge's come from Modrinth
+    if super::curse::is(&v.vid) && !here(&v.url) {
         return save(&|| super::curse::open(&v.url), &v.sha, v.size, &dir.join(&v.file), each);
     }
     fetch(&v.url, &[CDN], &v.sha, v.size, &dir.join(&v.file), each)
 }
 
+/// Whether a file is one of Modrinth's.
+pub fn here(url: &str) -> bool {
+    url.starts_with(CDN)
+}
+
 /// Everything on a project's page.
-pub fn about(p: Option<&Pack>, pid: &str, mc: &str, loader: &str) -> Result<About, String> {
+pub fn about(p: Option<&Pack>, pid: &str, mcs: &[String], loader: &str) -> Result<About, String> {
     if !safe(pid) {
         return Err("That isn't on Modrinth.".into());
     }
@@ -320,7 +347,7 @@ pub fn about(p: Option<&Pack>, pid: &str, mc: &str, loader: &str) -> Result<Abou
         let a = t.spawn(|| get(&format!("/project/{pid}"), &[]));
         let b = t.spawn(|| match p {
             Some(p) => fitting(p, pid),
-            None => pack_versions(pid, mc, loader),
+            None => pack_versions(pid, mcs, loader),
         });
         (a.join().unwrap_or(Err("Something went wrong.".into())), b.join().unwrap_or(Ok(vec![])))
     });
@@ -361,7 +388,7 @@ pub fn about(p: Option<&Pack>, pid: &str, mc: &str, loader: &str) -> Result<Abou
     }
     let mut g: Vec<&Value> = v["gallery"].as_array().into_iter().flatten().collect();
     g.sort_by_key(|x| (x["featured"] != true, x["ordering"].as_i64().unwrap_or(0)));
-    Ok(About { hit: hit(&v), body: super::md::blocks(v["body"].as_str().unwrap_or("")), pics: g.iter().map(|x| picture(&x["url"])).filter(|u| !u.is_empty()).take(12).collect(), needs, versions: vers.iter().take(8).map(|v| (v.name.clone(), v.at, v.kind.clone())).collect(), facts, links, fits: !vers.is_empty() })
+    Ok(About { hit: hit(&v), body: super::md::blocks(v["body"].as_str().unwrap_or("")), pics: g.iter().filter_map(|x| pair(picture(&x["url"]), picture(&x["raw_url"]))).take(12).collect(), needs, versions: vers.iter().take(8).map(|v| (v.name.clone(), v.at, v.kind.clone())).collect(), facts, links, fits: !vers.is_empty() })
 }
 pub fn size(n: u64) -> String {
     let m = n as f64 / 1_048_576.0;
@@ -395,6 +422,14 @@ mod tests {
         assert_eq!(say(&["1.9", "1.20.1", "1.20", "1.19.2"], &["fabric", "quilt"])[..2], ["1.9 to 1.20.1", "Fabric or Quilt"]);
         assert_eq!(say(&["1.20", "1.20.1"], &[])[..2], ["1.20.1, 1.20", "Not given"]);
         assert_eq!((&say(&["1.12.2"], &[])[1], &say(&[], &[])[1]), (&"Forge".to_string(), &"Not given".to_string()));
+    }
+    #[test]
+    fn only_the_very_same_file_counts() {
+        let (a, b, long) = ("a".repeat(40), "b".repeat(40), "c".repeat(128));
+        let f = |sha1: &str, url: &str| json!({"hashes": {"sha1": sha1, "sha512": long}, "url": url});
+        let good = format!("{CDN}data/x/mine.jar");
+        let v = json!({a.clone(): {"files": [f(&b, "https://cdn.modrinth.com/data/x/other.jar"), f(&a, &good)]}, b.clone(): {"files": [f(&b, "https://evil.example/x.jar")]}, "c": {"files": [f(&a, &good)]}});
+        assert_eq!(places(&v), [(a, (good, long.clone()))]);
     }
     #[test]
     fn only_known_places_and_whole_files() {

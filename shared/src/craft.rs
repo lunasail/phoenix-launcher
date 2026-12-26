@@ -325,7 +325,8 @@ pub struct Block {
 pub struct About {
     pub hit: Hit,
     pub body: Vec<Block>,
-    pub pics: Vec<String>,
+    /// Each small and large
+    pub pics: Vec<(String, String)>,
     pub needs: Vec<Hit>,
     /// Name, when, and "release", "beta" or "alpha"
     pub versions: Vec<(String, i64, String)>,

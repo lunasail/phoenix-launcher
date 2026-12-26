@@ -24,6 +24,33 @@ pub fn web(url: &str) -> Result<(), String> {
         None => crate::pc::open(url, "", ""),
     }
 }
+/// Puts in what this PC has already, from another pack or from Downloads, and gives back what is still missing.
+/// The files that are found stay where they are.
+pub fn here(shop: &Shop, p: &Pack, line: Vec<ByHand>) -> Vec<ByHand> {
+    if line.is_empty() {
+        return line;
+    }
+    let packs = lock(&shop.keep).packs.clone();
+    let mut have: Vec<(u64, PathBuf)> = packs.iter().filter(|q| q.id != p.id).flat_map(|q| mods(q).into_iter().map(|m| (m.size, path_of(q, &m))).collect::<Vec<_>>()).collect();
+    have.extend(look_in(&downloads()).into_iter().map(|(f, print)| (print.0, f)));
+    line.into_iter().filter(|a| !copy_in(p, a, &have)).collect()
+}
+fn copy_in(p: &Pack, a: &ByHand, have: &[(u64, PathBuf)]) -> bool {
+    let tmp = inner(p).join("here");
+    let one = |f: &PathBuf| {
+        let b = fs::read(f).ok()?;
+        if !hex(&<sha1::Sha1 as sha1::Digest>::digest(&b)).eq_ignore_ascii_case(&a.ver.sha) {
+            return None;
+        }
+        fs::create_dir_all(&tmp).ok()?;
+        let copy = tmp.join("file.jar");
+        fs::write(&copy, &b).ok()?;
+        take(p, &copy, Some(a)).ok()
+    };
+    let done = have.iter().filter(|h| a.ver.size > 0 && h.0 == a.ver.size).any(|h| one(&h.1).is_some());
+    let _ = fs::remove_dir_all(&tmp);
+    done
+}
 /// Opens the page of the next file in the line, and waits for it.
 pub fn next(app: &AppHandle, id: &str) {
     let shop = app.state::<Shop>();
@@ -286,6 +313,25 @@ mod tests {
         fs::write(format!("{}:Zone.Identifier", f("good.jar").display()), "HostUrl=https://edge.forgecdn.net/good.jar").unwrap();
         take(&p, &f("good.jar"), None).unwrap();
         assert!(!f("good.jar").exists() && d.join("pack\\mods\\good.jar").exists());
+        fs::remove_dir_all(&d).unwrap();
+    }
+    #[test]
+    fn a_file_from_another_pack_is_copied_not_moved() {
+        let d = std::env::temp_dir().join(format!("phoenix-here-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&d);
+        let p = Pack { name: "Test".into(), dir: d.join("pack").to_string_lossy().into_owned(), mc: "1.21.1".into(), loader: "NeoForge".into(), ..Default::default() };
+        fs::create_dir_all(d.join("pack\\mods")).unwrap();
+        let (good, bad) = (d.join("a.jar"), d.join("b.jar"));
+        jar(&good, "META-INF/neoforge.mods.toml", "[[mods]]\nmodId=\"good\"\n");
+        let b = fs::read(&good).unwrap();
+        fs::write(&bad, vec![0; b.len()]).unwrap();
+        let ver = Ver { pid: "cf:5".into(), vid: "cf:7".into(), file: "good.jar".into(), sha: hex(&<sha1::Sha1 as sha1::Digest>::digest(&b)), size: b.len() as u64, kind: "release".into(), ..Default::default() };
+        let a = ByHand { pack: String::new(), ver, hit: Hit { title: "Good".into(), ..Default::default() }, picked: true };
+        let size = b.len() as u64;
+        assert!(!copy_in(&p, &a, &[(size, bad.clone()), (size + 1, good.clone())]));
+        assert!(copy_in(&p, &a, &[(size, bad.clone()), (size, good.clone())]));
+        assert!(good.exists() && bad.exists() && fs::read(d.join("pack\\mods\\good.jar")).unwrap() == b && !d.join("pack\\.phoenix\\here").exists());
+        assert_eq!(mods(&p)[0].vid, "cf:7");
         fs::remove_dir_all(&d).unwrap();
     }
     #[test]

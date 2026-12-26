@@ -432,11 +432,13 @@ fn put(p: &Pack, new: Vec<New>, why: &str) -> Result<usize, String> {
 fn bring(shop: &Shop, p: &Pack, want: Vec<(Ver, Hit, bool)>, why: &str, step: &Step) -> Result<(usize, usize), String> {
     let (hand, l): (Vec<_>, Vec<_>) = want.into_iter().partition(|w| w.0.url.is_empty());
     let n = if l.is_empty() { 0 } else { install(p, l, why, step)? };
+    let all = hand.len();
+    let hand = hand::here(shop, p, hand.into_iter().map(|(ver, hit, picked)| hand::ByHand { pack: p.id.clone(), ver, hit, picked }).collect());
     let m = hand.len();
     if m > 0 {
-        *lock(&shop.hands) = hand.into_iter().map(|(ver, hit, picked)| hand::ByHand { pack: p.id.clone(), ver, hit, picked }).collect();
+        *lock(&shop.hands) = hand;
     }
-    Ok((n, m))
+    Ok((n + all - m, m))
 }
 /// Fetches files, checks them, and puts them in.
 fn install(p: &Pack, want: Vec<(Ver, Hit, bool)>, why: &str, step: &Step) -> Result<usize, String> {
@@ -681,11 +683,11 @@ pub fn craft_look(app: AppHandle, shop: State<Shop>, id: String) -> Result<Vec<M
     let _ = app.emit("craft-mods", id);
     l
 }
-/// `mc` and `loader` only matter for finished packs. Mods always fit the pack they are for.
+/// `mc` (any of these) and `loader` only matter for finished packs. Mods always fit the pack they are for.
 #[tauri::command(async)]
 #[allow(clippy::too_many_arguments)]
-pub fn craft_search(shop: State<Shop>, id: String, src: String, kind: String, text: String, sort: String, cats: Vec<String>, mc: String, loader: String, skip: (usize, usize)) -> Result<Hits, String> {
-    let p = if kind == "modpack" { Pack { mc, loader, ..Default::default() } } else { shop.pack(&id)? };
+pub fn craft_search(shop: State<Shop>, id: String, src: String, kind: String, text: String, sort: String, cats: Vec<String>, mc: Vec<String>, loader: String, skip: (usize, usize)) -> Result<Hits, String> {
+    let (p, mcs) = if kind == "modpack" { (Pack { loader, ..Default::default() }, mc) } else { let p = shop.pack(&id)?; let v = p.mc.clone(); (p, vec![v]) };
     let kind = ["mod", "modpack", "resourcepack", "shader"].into_iter().find(|k| *k == kind).unwrap_or("mod");
     // some only one of the sites has
     let own: &[&str] = match src.as_str() { "mr" => &["follows"], "cf" => &["featured", "popular"], _ => &[] };
@@ -698,8 +700,8 @@ pub fn craft_search(shop: State<Shop>, id: String, src: String, kind: String, te
     let (a, b) = match src.as_str() { "mr" => (true, false), "cf" => (false, true), _ => (true, curse::ready()) };
     let b = b && skip.1 < LAST;
     let (a, b) = std::thread::scope(|t| {
-        let x = t.spawn(|| a.then(|| rinth::search(&p, kind, &text, sort, &cats, skip.0)));
-        let y = b.then(|| curse::search(&p, kind, &text, sort, &cats, skip.1));
+        let x = t.spawn(|| a.then(|| rinth::search(&p, &mcs, kind, &text, sort, &cats, skip.0)));
+        let y = b.then(|| curse::search(&p, &mcs, kind, &text, sort, &cats, skip.1));
         (x.join().unwrap_or(None), y)
     });
     let (a, b, note) = match (a, b) {
@@ -717,7 +719,7 @@ pub fn craft_search(shop: State<Shop>, id: String, src: String, kind: String, te
     Ok(Hits { total: a.total, cf: b.cf, next: (x + y > 0 && (next.0 < ends.0 || next.1 < ends.1)).then_some(next), list, note })
 }
 #[tauri::command(async)]
-pub fn craft_about(shop: State<Shop>, id: String, pid: String, mc: String, loader: String) -> Result<About, String> {
+pub fn craft_about(shop: State<Shop>, id: String, pid: String, mc: Vec<String>, loader: String) -> Result<About, String> {
     let p = shop.pack(&id).ok();
     if curse::is(&pid) { curse::about(p.as_ref(), &pid, &mc, &loader) } else { rinth::about(p.as_ref(), &pid, &mc, &loader) }
 }
@@ -966,12 +968,12 @@ pub fn craft_forget(app: AppHandle, shop: State<Shop>, id: String, bin: bool) ->
 }
 /// A finished pack from Modrinth or CurseForge, the newest for this version and loader when they are given.
 #[tauri::command(async)]
-pub fn craft_pack(app: AppHandle, st: State<crate::Store>, pid: String, mc: String, loader: String) -> Result<Got, String> {
+pub fn craft_pack(app: AppHandle, st: State<crate::Store>, pid: String, mc: Vec<String>, loader: String) -> Result<Got, String> {
     let cf = curse::is(&pid);
     let r = job(&app, "", "Getting a pack", |step| {
         step.say(if cf { "Asking CurseForge" } else { "Asking Modrinth" }, 0.0);
         let l = if cf { curse::pack_versions(&pid, &mc, &loader)? } else { rinth::pack_versions(&pid, &mc, &loader)? };
-        let v = rinth::best(&l).ok_or_else(|| if mc.is_empty() && loader.is_empty() { "This pack has nothing to download.".to_string() } else { format!("This pack has nothing for {}.", rinth::on(&mc, &[loader.as_str()][..!loader.is_empty() as usize])) })?.clone();
+        let v = rinth::best(&l).ok_or_else(|| if mc.is_empty() && loader.is_empty() { "This pack has nothing to download.".to_string() } else { format!("This pack has nothing for {}.", rinth::on(&mc.join(" or "), &[loader.as_str()][..!loader.is_empty() as usize])) })?.clone();
         if v.url.is_empty() {
             return Err("The makers of this pack only allow downloads on CurseForge itself. Open its page, download the pack there, and then choose A pack file.".into());
         }
@@ -1103,7 +1105,7 @@ fn within(v: &Ver) -> Result<Within, String> {
     Ok(w)
 }
 #[tauri::command(async)]
-pub fn craft_within(pid: String, mc: String, loader: String) -> Result<Within, String> {
+pub fn craft_within(pid: String, mc: Vec<String>, loader: String) -> Result<Within, String> {
     let l = if curse::is(&pid) { curse::pack_versions(&pid, &mc, &loader)? } else { rinth::pack_versions(&pid, &mc, &loader)? };
     within(rinth::best(&l).ok_or("This pack has nothing to download.")?)
 }
@@ -1156,7 +1158,7 @@ fn read_curse(v: &serde_json::Value, ask: impl FnOnce(&[String]) -> Result<Vec<V
         if f.url.is_empty() {
             l.hand.push(f);
         } else {
-            l.files.push(Piece { to: Path::new(f.at_folder()).join(if *on { f.file.clone() } else { format!("{}.disabled", f.file) }), url: f.url, sha: f.sha, size: f.size, cf: true, pid: f.pid });
+            l.files.push(Piece { to: Path::new(f.at_folder()).join(if *on { f.file.clone() } else { format!("{}.disabled", f.file) }), sha: f.sha, size: f.size, cf: !rinth::here(&f.url), url: f.url, pid: f.pid });
         }
     }
     l.gone = want.len().saturating_sub(names.len());
@@ -1238,9 +1240,10 @@ fn unpack(shop: &Shop, file: &Path, hit: &Hit, mem: u32, step: &Step) -> Result<
     if gone > 0 {
         note.push(if gone == 1 { "CurseForge doesn't have one of its files any more, so the pack is here without it.".to_string() } else { format!("CurseForge doesn't have {gone} of its files any more, so the pack is here without them.") });
     }
+    let hand = hand::here(shop, &p, hand.into_iter().map(|ver| hand::ByHand { pack: p.id.clone(), hit: about.get(&ver.pid).cloned().unwrap_or_else(|| Hit { title: ver.file.clone(), ..Default::default() }), ver, picked: true }).collect());
     if !hand.is_empty() {
         note.push(by_hand(hand.len()));
-        *lock(&shop.hands) = hand.into_iter().map(|ver| hand::ByHand { pack: p.id.clone(), hit: about.get(&ver.pid).cloned().unwrap_or_else(|| Hit { title: ver.file.clone(), ..Default::default() }), ver, picked: true }).collect();
+        *lock(&shop.hands) = hand;
     }
     Ok((p, note.join(" ")))
 }

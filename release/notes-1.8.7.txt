@@ -1,0 +1,4 @@
+New pack shows one site at a time, CurseForge first, with two large buttons to switch
+Choose several Minecraft versions at once when you look for a ready pack
+Click a picture on a pack's or mod's page to see it large
+Far fewer downloads by hand: Phoenix takes the very same file from Modrinth, or from this PC, when it is there
