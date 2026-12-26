@@ -259,7 +259,8 @@ impl Game {
     }
     /// What the store and the play clock saw.
     pub fn seen(&self) -> u64 {
-        self.store_min.max(self.own_secs / 60)
+        // what Prism counted was before Phoenix, so both are part of the whole
+        if self.src == "Minecraft" { self.store_min + self.own_secs / 60 } else { self.store_min.max(self.own_secs / 60) }
     }
     /// The same, starting from the hours the player typed in, if any.
     pub fn counted(&self) -> u64 {
@@ -409,10 +410,16 @@ pub struct Settings {
     pub stars: bool,
     /// Windows says when a download is done
     pub ready: bool,
+    /// Memory for new Minecraft packs in GB, 0 when Phoenix picks
+    pub mc_mem: u32,
+    /// Java for packs that have none of their own, empty for the one each version wants
+    pub mc_java: String,
+    /// Java options for packs that have none of their own
+    pub mc_args: String,
 }
 impl Default for Settings {
     fn default() -> Self {
-        Self { idle: 5, pad: true, front: true, mini: 2, calm: false, text: 0, hide_un: false, dirs: None, steam: true, epic: true, xbox: true, online: true, tray: true, boot: false, sunday: false, theme: "tree".into(), couch: false, sail: false, wide: true, track: String::new(), edge: true, edge_left: false, edge_tuck: true, edge_clock: true, win_shots: true, marks: 0, friends: true, update: true, perf: true, season: true, hue: true, scenes: true, sounds: 1, place: String::new(), spot: None, crowd: 1, shapes: false, sift: vec![], stars: true, ready: true }
+        Self { idle: 5, pad: true, front: true, mini: 2, calm: false, text: 0, hide_un: false, dirs: None, steam: true, epic: true, xbox: true, online: true, tray: true, boot: false, sunday: false, theme: "tree".into(), couch: false, sail: false, wide: true, track: String::new(), edge: true, edge_left: false, edge_tuck: true, edge_clock: true, win_shots: true, marks: 0, friends: true, update: true, perf: true, season: true, hue: true, scenes: true, sounds: 1, place: String::new(), spot: None, crowd: 1, shapes: false, sift: vec![], stars: true, ready: true, mc_mem: 0, mc_java: String::new(), mc_args: String::new() }
     }
 }
 

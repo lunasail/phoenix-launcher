@@ -1,0 +1,5 @@
+A ready pack's page shows how many mods are in it, how many you download by hand, and the whole mod list, before you get it
+Settings open on top of the page you are on, and closing them brings you back to it
+Java options for Minecraft: memory, which Java to use and your own options, for each pack or for all of them
+Minecraft's playtime now adds up every pack, and switching packs quickly gives each one its own time
+Packs with a shader mod can get shader packs, and other packs offer to add the mod that fits

@@ -4,7 +4,7 @@ use super::rinth::AGENT;
 use super::Step;
 use serde_json::{json, Value};
 use sha1::{Digest, Sha1};
-use shared::craft::Pack;
+use shared::craft::{split_args, Pack};
 use std::fs;
 use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
@@ -278,8 +278,45 @@ fn iso(t: i64) -> String {
     let s = t.rem_euclid(86400);
     format!("{y:04}-{m:02}-{d:02}T{:02}:{:02}:{:02}.000Z", s / 3600, s / 60 % 60, s % 60)
 }
-pub fn memory(gb: u32) -> String {
-    format!("-Xmx{}G -XX:+UnlockExperimentalVMOptions -XX:+UseG1GC -XX:G1NewSizePercent=20 -XX:G1ReservePercent=20 -XX:MaxGCPauseMillis=50 -XX:G1HeapRegionSize=32M", gb.max(2))
+/// Memory and everything else Java is started with. The player's own options come last, so they win.
+pub fn options(p: &Pack) -> String {
+    let own = split_args(&p.args);
+    let mut l = vec![];
+    if !own.iter().any(|a| a.starts_with("-Xmx")) {
+        l.push(format!("-Xmx{}G", p.mem.max(2)));
+    }
+    // Java doesn't start with two ways of cleaning up
+    if !own.iter().any(|a| a.starts_with("-XX:+Use") && a.ends_with("GC")) {
+        l.push("-XX:+UnlockExperimentalVMOptions -XX:+UseG1GC -XX:G1NewSizePercent=20 -XX:G1ReservePercent=20 -XX:MaxGCPauseMillis=50 -XX:G1HeapRegionSize=32M".into());
+    }
+    if !own.is_empty() {
+        l.push(p.args.trim().into());
+    }
+    l.join(" ")
+}
+/// Which Java a program is, from the note beside it: 8, 17, 21.
+pub fn java_age(exe: &Path) -> Option<u32> {
+    let t = text(&exe.parent()?.parent()?.join("release"));
+    let v = t.lines().find_map(|l| l.strip_prefix("JAVA_VERSION="))?.trim().trim_matches('"').to_string();
+    v.strip_prefix("1.").unwrap_or(&v).split(|c: char| !c.is_ascii_digit()).next()?.parse().ok()
+}
+/// Every Java on this PC that is easy to find, with a name for it.
+pub fn javas(data: &Path) -> Vec<(String, String)> {
+    let files = PathBuf::from(std::env::var_os("ProgramFiles").unwrap_or_default());
+    let mut roots: Vec<PathBuf> = ["Java", "Eclipse Adoptium", "Microsoft", "Zulu", "BellSoft", "Amazon Corretto"].iter().map(|n| files.join(n)).collect();
+    roots.extend([data.join("java"), super::prism::root().join("java")]);
+    let mut l: Vec<(u32, String, String)> = roots.iter().flat_map(|r| fs::read_dir(r).into_iter().flatten().flatten()).filter_map(|f| {
+        let exe = f.path().join("bin\\java.exe");
+        let n = java_age(&exe).filter(|_| exe.is_file())?;
+        Some((n, exe.to_string_lossy().into_owned(), format!("Java {n}, {}", f.file_name().to_string_lossy())))
+    }).collect();
+    l.sort_by(|a, b| b.0.cmp(&a.0).then(a.2.cmp(&b.2)));
+    l.into_iter().map(|x| (x.1, x.2)).collect()
+}
+/// The launcher wants the Java without a black window.
+fn quiet(java: &str) -> String {
+    let w = Path::new(java).with_file_name("javaw.exe");
+    if w.is_file() { w.to_string_lossy().into_owned() } else { java.into() }
 }
 /// Puts the pack in the list, or brings it up to date, and leaves everything else as it is.
 fn enter(list: &str, p: &Pack, version: &str, now: i64) -> Result<String, String> {
@@ -300,7 +337,12 @@ fn enter(list: &str, p: &Pack, version: &str, now: i64) -> Result<String, String
     e["lastVersionId"] = json!(version);
     // the launcher picks the one used last
     e["lastUsed"] = json!(iso(now));
-    e["javaArgs"] = json!(memory(p.mem));
+    e["javaArgs"] = json!(options(p));
+    if p.java.is_empty() {
+        e.as_object_mut().map(|o| o.remove("javaDir"));
+    } else {
+        e["javaDir"] = json!(quiet(&p.java));
+    }
     serde_json::to_string_pretty(&v).map_err(|e| e.to_string())
 }
 fn listed(p: &Pack, version: &str) -> bool {
@@ -308,7 +350,7 @@ fn listed(p: &Pack, version: &str) -> bool {
     !l.is_empty() && l.iter().all(|f| {
         let v: Value = serde_json::from_str(&text(f)).unwrap_or_default();
         let e = &v["profiles"][format!("phoenix-{}", p.id)];
-        e["lastVersionId"] == version && e["gameDir"] == p.dir.as_str() && e["javaArgs"].as_str().is_some_and(|a| a.starts_with(&format!("-Xmx{}G ", p.mem.max(2))))
+        e["lastVersionId"] == version && e["gameDir"] == p.dir.as_str() && e["javaArgs"] == options(p).as_str() && e["javaDir"].as_str().unwrap_or("") == if p.java.is_empty() { String::new() } else { quiet(&p.java) }
     })
 }
 /// Takes a pack out of the launcher's list.
@@ -371,10 +413,24 @@ mod tests {
         assert_eq!((&two["profiles"]["abc"], &two["settings"], &two["version"], two["profiles"].as_object().unwrap().len()), (&was["profiles"]["abc"], &was["settings"], &was["version"], 2));
         let e = &two["profiles"]["phoenix-7"];
         assert_eq!((e["name"].as_str(), e["lastVersionId"].as_str(), e["gameDir"].as_str(), e["lastUsed"].as_str()), (Some("My \"pack\""), Some("neoforge-21.1.300"), Some("D:\\Packs\\My pack"), Some("2026-12-08T00:01:30.000Z")));
-        assert!(e["javaArgs"].as_str().unwrap().starts_with("-Xmx6G "));
+        assert!(e["javaArgs"].as_str().unwrap().starts_with("-Xmx6G ") && e["javaDir"].is_null());
+        let own = Pack { java: "D:\\none\\java.exe".into(), args: "-XX:+UseZGC".into(), ..p.clone() };
+        let v: Value = serde_json::from_str(&enter(&one, &own, "x", 0).unwrap()).unwrap();
+        assert_eq!((v["profiles"]["phoenix-7"]["javaDir"].as_str(), v["profiles"]["phoenix-7"]["javaArgs"].as_str()), (Some("D:\\none\\java.exe"), Some("-Xmx6G -XX:+UseZGC")));
         for bad in ["", "[]", "{\"profiles\":[]}", "{"] {
             assert!(enter(bad, &p, "x", 0).is_err());
         }
+    }
+    #[test]
+    fn own_java_options() {
+        use shared::craft::bad_args;
+        let p = |a: &str| options(&Pack { mem: 6, args: a.into(), ..Default::default() });
+        assert!(p("").starts_with("-Xmx6G -XX:+Unlock") && p("").ends_with("=32M"));
+        assert_eq!(p(" -Xmx9G -XX:+UseShenandoahGC "), "-Xmx9G -XX:+UseShenandoahGC");
+        assert!(p("-Xms2G").contains("UseG1GC") && p("-Xms2G").ends_with(" -Xms2G"));
+        assert_eq!(split_args("-Da=\"b c\"  -Dx"), ["-Da=b c", "-Dx"]);
+        assert!(["", "-Xms2G -Da=\"b c\"", "--add-opens java.base/java.lang=ALL-UNNAMED -Dx=1"].iter().all(|a| bad_args(a).is_none()));
+        assert!(["6G", "-Xms2G more", "-jar x.jar", "-cp x", "-Da=\"b", "@file"].iter().all(|a| bad_args(a).is_some()));
     }
     #[test]
     fn loader_versions() {

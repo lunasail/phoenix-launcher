@@ -21,12 +21,56 @@ pub struct Pack {
     pub made: i64,
     /// Memory in GB
     pub mem: u32,
+    /// Its own Java and Java options, empty for the ones in Settings
+    pub java: String,
+    pub args: String,
     /// Somebody else put this one together, so single mods are best left alone
     pub ready: bool,
     /// The Prism folder it was copied from
     pub from: String,
     pub pic: bool,
     pub mods: usize,
+}
+/// Java options as single words. Quotes keep spaces together.
+pub fn split_args(t: &str) -> Vec<String> {
+    let (mut out, mut now, mut open, mut any) = (vec![], String::new(), false, false);
+    for c in t.chars() {
+        match c {
+            '"' => { open = !open; any = true }
+            c if c.is_whitespace() && !open => if any { out.push(std::mem::take(&mut now)); any = false },
+            c => { now.push(c); any = true }
+        }
+    }
+    if any {
+        out.push(now)
+    }
+    out
+}
+/// Why these Java options can't be used, if they can't.
+pub fn bad_args(t: &str) -> Option<String> {
+    if t.matches('"').count() % 2 == 1 {
+        return Some("A quote in the Java options isn't closed.".into());
+    }
+    let mut takes = false;
+    for a in split_args(t) {
+        if ["-cp", "-classpath", "--class-path", "-jar", "-version", "--version", "-m", "--module"].contains(&a.split('=').next().unwrap_or("")) {
+            return Some(format!("{a} can't be used here, because Phoenix sets what Java starts."));
+        }
+        // --add-opens and the like may have their value as the next word
+        if !a.starts_with('-') && !takes {
+            return Some(format!("Java options begin with a dash, and {a} doesn't."));
+        }
+        takes = a.starts_with("--") && !a.contains('=');
+    }
+    None
+}
+/// The mod that lets a pack use shaders, one that is on before one that is off.
+pub fn shader_mod(l: &[Mod]) -> Option<&Mod> {
+    let does = |m: &&Mod| {
+        let f = m.file.to_lowercase();
+        m.at == "mods" && (["iris", "oculus", "optifine", "angelica"].contains(&m.mid.as_str()) || ["YL57xq9U", "GchcoXML"].contains(&m.pid.as_str()) || f.starts_with("optifine"))
+    };
+    l.iter().filter(does).max_by_key(|m| m.on)
 }
 impl Pack {
     pub fn secs(&self) -> u64 {
@@ -49,6 +93,37 @@ pub struct Job {
     pub step: String,
     /// 0 to 1
     pub part: f32,
+    /// How much there is, and what is left for the player
+    pub note: String,
+}
+/// One mod, texture pack or shader of a finished pack.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Held {
+    /// Without a number when neither site knows it
+    pub hit: Hit,
+    /// "mods", "resourcepacks" or "shaderpacks"
+    pub at: String,
+    /// It's there, but switched off
+    pub off: bool,
+    /// The player has to download it on CurseForge
+    pub hand: bool,
+}
+/// What is in a finished pack, seen before it's downloaded.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Within {
+    pub list: Vec<Held>,
+    /// What there is to download, without what is done by hand
+    pub size: u64,
+    /// How many files CurseForge doesn't have any more
+    pub gone: usize,
+}
+impl Within {
+    pub fn count(&self, at: &str) -> usize {
+        self.list.iter().filter(|h| h.at == at).count()
+    }
+    pub fn hand(&self) -> usize {
+        self.list.iter().filter(|h| h.hand).count()
+    }
 }
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Craft {

@@ -1,7 +1,7 @@
 //! Starting the game without the Minecraft Launcher: its files come from Mojang and the loaders, checked one by one,
 //! and Java gets the same start line the official launcher would make.
 use super::sign::Pass;
-use super::start::{get, java, json_of, loader, memory, safe_version, sha1};
+use super::start::{get, java, java_age, json_of, loader, options, safe_version, sha1};
 use super::{files, lock, Step};
 use serde_json::Value;
 use shared::craft::Pack;
@@ -123,9 +123,9 @@ fn fill(t: &str, with: &HashMap<&str, String>) -> String {
     out + rest
 }
 /// The whole start line. `list` holds the loader's version first and the game's own last.
-fn line(list: &[&Value], mem: u32, with: &HashMap<&str, String>) -> Result<Vec<String>, String> {
+fn line(list: &[&Value], opts: &str, with: &HashMap<&str, String>) -> Result<Vec<String>, String> {
     let main = list.iter().find_map(|v| v["mainClass"].as_str()).ok_or(ODD)?;
-    let mut out: Vec<String> = memory(mem).split(' ').map(String::from).collect();
+    let mut out: Vec<String> = shared::craft::split_args(opts);
     let jvm: Vec<String> = list.iter().rev().flat_map(|v| words(&v["arguments"]["jvm"])).collect();
     if jvm.is_empty() {
         out.extend(["-Djava.library.path=${natives_directory}", "-Dminecraft.launcher.brand=${launcher_name}", "-Dminecraft.launcher.version=${launcher_version}", "-cp", "${classpath}"].map(String::from));
@@ -274,7 +274,17 @@ pub fn play(p: &Pack, data: &Path, pass: &Pass, step: &Step) -> Result<String, S
     bring(objects, "Getting sounds and languages", 0.42, 0.85, step)?;
 
     let kind = base["javaVersion"]["component"].as_str().filter(|k| files::plain(k)).unwrap_or("jre-legacy");
-    let exe = java(data, &[kind], step)?;
+    let exe = if p.java.is_empty() {
+        java(data, &[kind], step)?
+    } else {
+        let own = PathBuf::from(&p.java);
+        if let (Some(has), Some(need)) = (java_age(&own), base["javaVersion"]["majorVersion"].as_u64()) {
+            if (has as u64) < need {
+                return Err(format!("Minecraft {} needs Java {need}, and the one picked for this pack is Java {has}. Set it back to automatic, or pick a newer one.", p.mc));
+            }
+        }
+        own
+    };
     let natives = root.join("natives").join(&id);
     fs::create_dir_all(&natives).map_err(|e| e.to_string())?;
     unpack(&native, &natives)?;
@@ -290,7 +300,7 @@ pub fn play(p: &Pack, data: &Path, pass: &Pass, step: &Step) -> Result<String, S
         ("natives_directory", t(&natives)), ("library_directory", t(&root.join("libraries"))), ("classpath_separator", ";".into()), ("classpath", class.clone()),
         ("launcher_name", "phoenix".into()), ("launcher_version", env!("CARGO_PKG_VERSION").into()), ("log_file", t(&log_file)),
     ]);
-    let mut args = line(&list, p.mem, &with)?;
+    let mut args = line(&list, &options(p), &with)?;
     let mut cmd = Command::new(&exe);
     // Windows takes 32,767 letters at most
     if args.iter().map(|a| a.len() + 3).sum::<usize>() > 30_000 {
@@ -356,12 +366,12 @@ mod tests {
         let with = HashMap::from([("classpath", "C".to_string()), ("auth_player_name", "Alex ${classpath}".to_string()), ("game_directory", "D:\\My pack".to_string())]);
         let base = json!({"mainClass": "net.Main", "arguments": {"jvm": ["-cp", "${classpath}", {"rules": [{"action": "allow", "os": {"name": "osx"}}], "value": "-mac"}], "game": ["--username", "${auth_player_name}", "--gameDir", "${game_directory}", {"rules": [{"action": "allow", "features": {"is_demo_user": true}}], "value": "--demo"}]}});
         let own = json!({"mainClass": "loader.Main", "arguments": {"jvm": ["-Dx=${unknown}"], "game": ["--fml"]}});
-        let l = line(&[&own, &base], 6, &with).unwrap();
+        let l = line(&[&own, &base], "-Xmx6G", &with).unwrap();
         let i = l.iter().position(|w| w == "-cp").unwrap();
         // a name can't smuggle in more, because filled in words aren't read again
         assert_eq!(l[i..], ["-cp", "C", "-Dx=${unknown}", "loader.Main", "--username", "Alex ${classpath}", "--gameDir", "D:\\My pack", "--fml"]);
         assert_eq!(l[0], "-Xmx6G");
-        let l = line(&[&json!({"mainClass": "launch.Launch", "minecraftArguments": "--username ${auth_player_name} --tweak x"}), &json!({"mainClass": "net.Main", "minecraftArguments": "--username ${auth_player_name}"})], 1, &with).unwrap();
+        let l = line(&[&json!({"mainClass": "launch.Launch", "minecraftArguments": "--username ${auth_player_name} --tweak x"}), &json!({"mainClass": "net.Main", "minecraftArguments": "--username ${auth_player_name}"})], "-Xmx2G", &with).unwrap();
         assert_eq!(l[l.len() - 5..], ["launch.Launch", "--username", "Alex ${classpath}", "--tweak", "x"]);
         assert!(l.contains(&"-cp".to_string()) && l[0] == "-Xmx2G");
     }

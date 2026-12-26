@@ -254,7 +254,7 @@ pub fn Calendar() -> impl IntoView {
     };
     let keys = window_event_listener(leptos::ev::keydown, move |e| {
         let typing = e.target().and_then(|t| t.dyn_into::<web_sys::Element>().ok()).is_some_and(|t| t.tag_name() == "INPUT");
-        if typing || e.ctrl_key() || c.panel.get_untracked() != Panel::Calendar {
+        if typing || e.ctrl_key() || c.panel.get_untracked() != Panel::Calendar || c.over.get_untracked() {
             return;
         }
         if pics.get_untracked() {
@@ -430,7 +430,7 @@ pub fn Calendar() -> impl IntoView {
                             <h5>"Date to be confirmed"</h5>
                             {tbc.get().into_iter().map(|(_, id, t, w)| view! { <button class="nx tb" on:click=move |_| c.show(id.clone())><b>{t}</b><span>{w}</span></button> }).collect_view()}
                         })}
-                        {move || (!c.snap.with(|s| s.link.on)).then(|| view! { <p class="tip">"Link your tracker to see console launches and games you're waiting for."</p><button class="btn" on:click=move |_| c.panel.set(Panel::Settings)>"Open settings"</button> })}
+                        {move || (!c.snap.with(|s| s.link.on)).then(|| view! { <p class="tip">"Link your tracker to see console launches and games you're waiting for."</p><button class="btn" on:click=move |_| c.open(Panel::Settings)>"Open settings"</button> })}
                     </aside>
                 })}
             </div>

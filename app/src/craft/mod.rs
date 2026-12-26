@@ -1,5 +1,6 @@
 //! Minecraft: Phoenix's own packs, their mods, and what may be done with them.
 pub mod curse;
+mod far;
 mod files;
 mod game;
 pub mod hand;
@@ -11,7 +12,7 @@ mod run;
 pub mod sign;
 mod start;
 
-pub use run::{during, find as find_running, home_game, keep_time, left, MINE};
+pub use run::{during, find as find_running, home_game, keep_time, left, turn, MINE};
 
 use files::{folder_name, free, plain, prints, text, write};
 use rinth::Ver;
@@ -36,6 +37,10 @@ struct Keep {
     packs: Vec<Pack>,
     /// A pack that is being played: since when, and the seconds so far
     open: Option<(String, i64, u64)>,
+    /// The same for every pack that ran since the game was started
+    ran: Vec<(String, i64, u64)>,
+    /// Seconds from Prism of packs that are gone from both
+    past: u64,
     /// Play goes through the Minecraft Launcher even when Phoenix could start the game itself
     by_launcher: bool,
 }
@@ -113,6 +118,16 @@ impl Step {
         }
         *last = Some(Instant::now());
         let _ = app.emit("craft-job", job.clone());
+    }
+    /// Something to know the whole time.
+    pub fn note(&self, t: String) {
+        let Some(app) = &self.app else { return };
+        let shop = app.state::<Shop>();
+        let mut job = lock(&shop.job);
+        if let Some(j) = job.as_mut() {
+            j.note = t;
+            let _ = app.emit("craft-job", job.clone());
+        }
     }
     pub fn stopped(&self) -> bool {
         self.app.as_ref().is_some_and(|a| a.state::<Shop>().stop.load(SeqCst))
@@ -484,7 +499,12 @@ fn fresh_id(shop: &Shop) -> String {
     format!("p{n}")
 }
 /// Half of what a big pack likes, or a quarter of this PC.
-fn memory(ram: u32, ready: bool) -> u32 {
+fn memory(st: &crate::Store, ready: bool) -> u32 {
+    let own = st.data.lock().unwrap().settings.mc_mem;
+    if own > 0 {
+        return own.clamp(2, 32);
+    }
+    let ram = st.pc.ram_gb;
     (ram / if ready { 3 } else { 4 }).clamp(2, 8)
 }
 /// Builds a pack in a folder beside its place, so half a pack never shows up.
@@ -645,7 +665,7 @@ pub fn craft_new(app: AppHandle, st: State<crate::Store>, name: String, mc: Stri
         step.say("Finding the right loader", 0.3);
         let build_ = start::build_for(&mc, &loader)?;
         let name = Some(name.trim()).filter(|n| !n.is_empty()).unwrap_or("New pack").chars().take(60).collect();
-        build(&app.state::<Shop>(), Pack { name, mc, loader, build: build_, mem: memory(st.pc.ram_gb, false), ..Default::default() }, step, |_| Ok(vec![]))
+        build(&app.state::<Shop>(), Pack { name, mc, loader, build: build_, mem: memory(&st, false), ..Default::default() }, step, |_| Ok(vec![]))
     })?;
     crate::scan_now(app);
     Ok(Got { pack, note: String::new() })
@@ -721,11 +741,35 @@ pub fn craft_about_file(shop: State<Shop>, id: String, at: String, file: String)
 }
 #[tauri::command(async)]
 pub fn craft_plan(shop: State<Shop>, id: String, pids: Vec<String>) -> Result<Plan, String> {
-    let (l, warn) = resolve(&shop.pack(&id)?, pids.into_iter().map(|p| (p, None)).collect())?;
+    plan(&shop.pack(&id)?, pids)
+}
+fn plan(p: &Pack, pids: Vec<String>) -> Result<Plan, String> {
+    let (l, warn) = resolve(p, pids.into_iter().map(|p| (p, None)).collect())?;
     let size = l.iter().map(|w| w.ver.size).sum();
     let hand = l.iter().filter(|w| w.ver.url.is_empty()).map(|w| w.hit.title.clone()).collect();
     let (a, b): (Vec<Want>, Vec<Want>) = l.into_iter().partition(|w| w.why.is_empty());
     Ok(Plan { picked: a.into_iter().map(|w| w.hit).collect(), along: b.into_iter().map(|w| (w.hit, w.why)).collect(), size, warn, hand })
+}
+/// What a pack without shaders would need for them. None when nothing fits.
+#[tauri::command(async)]
+pub fn craft_shader(shop: State<Shop>, id: String) -> Result<Option<Plan>, String> {
+    let p = shop.pack(&id)?;
+    const IRIS: &str = "YL57xq9U";
+    const OCULUS: &str = "GchcoXML";
+    let l: &[&str] = match p.loader.as_str() { "Fabric" | "Quilt" => &[IRIS], "NeoForge" => &[IRIS, OCULUS], "Forge" => &[OCULUS], _ => &[] };
+    for m in l {
+        if rinth::best(&fitting(&p, m)?).is_none() {
+            continue;
+        }
+        let mut r = plan(&p, vec![m.to_string()])?;
+        // these two do the same as Sodium, and the game doesn't start with both
+        let same = mods(&p).into_iter().find(|m| m.on && ["embeddium", "rubidium"].contains(&m.mid.as_str()));
+        if let Some(m) = same.filter(|_| r.along.iter().any(|a| a.0.title == "Sodium")) {
+            r.warn.push(format!("It brings Sodium, which doesn't work together with {}. Switch that off first.", m.title));
+        }
+        return Ok(Some(r));
+    }
+    Ok(None)
 }
 fn count_of(n: usize) -> String {
     if n == 1 { "1 file is in the pack".into() } else { format!("{n} files are in the pack") }
@@ -830,9 +874,24 @@ pub fn craft_back(app: AppHandle, shop: State<Shop>, id: String, at: i64) -> Res
     Ok(format!("{} is back to that moment. Your worlds stayed as they are, and were copied first.", p.name))
 }
 #[tauri::command(async)]
-pub fn craft_play(app: AppHandle, shop: State<Shop>, id: String) -> Result<String, String> {
-    let p = shop.pack(&id)?;
+pub fn craft_play(app: AppHandle, shop: State<Shop>, st: State<crate::Store>, id: String) -> Result<String, String> {
+    let mut p = shop.pack(&id)?;
     not_running(&p)?;
+    {
+        let s = &st.data.lock().unwrap().settings;
+        if p.java.is_empty() {
+            p.java = s.mc_java.clone();
+        }
+        if p.args.trim().is_empty() {
+            p.args = s.mc_args.clone();
+        }
+    }
+    if !p.java.is_empty() && !Path::new(&p.java).is_file() {
+        return Err(format!("The Java that was picked is gone: {}. Pick another, or set it back to automatic.", p.java));
+    }
+    if let Some(e) = bad_args(&p.args) {
+        return Err(e);
+    }
     let dir = shop.dir.join("minecraft");
     let direct = shop.sign.ready() && !lock(&shop.keep).by_launcher;
     job(&app, &id, "Getting ready", |step| if direct { game::play(&p, &dir, &shop.sign.pass(step)?, step) } else { start::play(&p, &dir, step) })
@@ -843,7 +902,10 @@ pub fn craft_open() -> Result<(), String> {
     start::open()
 }
 #[tauri::command(async)]
-pub fn craft_tune(app: AppHandle, shop: State<Shop>, id: String, name: String, mem: u32) -> Result<(), String> {
+pub fn craft_tune(app: AppHandle, shop: State<Shop>, id: String, name: String, mem: u32, java: String, args: String) -> Result<(), String> {
+    if let Some(e) = bad_args(&args) {
+        return Err(e);
+    }
     {
         let mut k = lock(&shop.keep);
         let p = k.packs.iter_mut().find(|p| p.id == id).ok_or("That pack isn't in Phoenix any more.")?;
@@ -852,10 +914,25 @@ pub fn craft_tune(app: AppHandle, shop: State<Shop>, id: String, name: String, m
             p.name = n;
         }
         p.mem = mem.clamp(2, 32);
+        p.java = java;
+        p.args = args.trim().into();
     }
     shop.save()?;
     let _ = app.emit("craft", ());
     Ok(())
+}
+/// The Javas on this PC: where they are, and a name.
+#[tauri::command(async)]
+pub fn craft_javas(shop: State<Shop>) -> Vec<(String, String)> {
+    start::javas(&shop.dir.join("minecraft"))
+}
+#[tauri::command(async)]
+pub fn craft_java() -> Result<Option<String>, String> {
+    let Some(f) = rfd::FileDialog::new().add_filter("Java", &["exe"]).set_title("Pick java.exe, in Java's bin folder").pick_file() else { return Ok(None) };
+    if !f.file_name().is_some_and(|n| ["java.exe", "javaw.exe"].iter().any(|x| n.eq_ignore_ascii_case(x))) {
+        return Err("That isn't Java. Pick java.exe, which is in the bin folder of a Java.".into());
+    }
+    Ok(Some(f.to_string_lossy().into_owned()))
 }
 #[tauri::command(async)]
 pub fn craft_folder(shop: State<Shop>, id: String) -> Result<(), String> {
@@ -874,7 +951,14 @@ pub fn craft_forget(app: AppHandle, shop: State<Shop>, id: String, bin: bool) ->
         }
         crate::gone::to_bin(Path::new(&p.dir))?;
     }
-    lock(&shop.keep).packs.retain(|x| x.id != id);
+    {
+        let mut k = lock(&shop.keep);
+        k.packs.retain(|x| x.id != id);
+        // its hours stay part of Minecraft's when Prism doesn't have them any more
+        if !p.from.is_empty() && !Path::new(&p.from).exists() {
+            k.past += p.base;
+        }
+    }
     shop.save()?;
     start::forget(&id);
     let _ = app.emit("craft", ());
@@ -891,12 +975,16 @@ pub fn craft_pack(app: AppHandle, st: State<crate::Store>, pid: String, mc: Stri
         if v.url.is_empty() {
             return Err("The makers of this pack only allow downloads on CurseForge itself. Open its page, download the pack there, and then choose A pack file.".into());
         }
+        // the pack's own file can be large, so what is in it is said first. Without that it goes on just the same
+        if let Ok(w) = within(&v) {
+            step.note(ahead(w.list.len(), w.hand()));
+        }
         let hit = projects(&[pid.clone()])?.into_iter().next().unwrap_or_default();
         let shop = app.state::<Shop>();
         let tmp = shop.dir.join("minecraft").join("pack");
         let _ = fs::remove_dir_all(&tmp);
         fs::create_dir_all(&tmp).map_err(|e| e.to_string())?;
-        let r = rinth::fetch_ver(&v, &tmp, &|_| !step.stopped()).and_then(|_| unpack(&shop, &tmp.join(&v.file), &hit, memory(st.pc.ram_gb, true), step));
+        let r = rinth::fetch_ver(&v, &tmp, &|_| !step.stopped()).and_then(|_| unpack(&shop, &tmp.join(&v.file), &hit, memory(&st, true), step));
         let _ = fs::remove_dir_all(&tmp);
         r
     })?;
@@ -906,7 +994,7 @@ pub fn craft_pack(app: AppHandle, st: State<crate::Store>, pid: String, mc: Stri
 #[tauri::command(async)]
 pub fn craft_file(app: AppHandle, st: State<crate::Store>) -> Result<Got, String> {
     let f = rfd::FileDialog::new().add_filter("Packs", &["mrpack", "zip"]).set_title("Pick a pack file").pick_file().ok_or("Stopped.")?;
-    let r = job(&app, "", "Getting a pack", |step| unpack(&app.state::<Shop>(), &f, &Hit::default(), memory(st.pc.ram_gb, true), step))?;
+    let r = job(&app, "", "Getting a pack", |step| unpack(&app.state::<Shop>(), &f, &Hit::default(), memory(&st, true), step))?;
     Ok(arrived(app, r))
 }
 /// Opens the pages of what has to be downloaded by hand, and has the new pack looked at.
@@ -928,6 +1016,8 @@ struct Piece {
     size: u64,
     /// CurseForge's files are asked for with its key
     cf: bool,
+    /// Whose file it is, when that is known
+    pid: String,
 }
 /// What a finished pack says about itself.
 #[derive(Default)]
@@ -943,6 +1033,84 @@ struct List {
     hand: Vec<Ver>,
     /// How many files CurseForge doesn't have any more
     gone: usize,
+    /// Mods and the like that lie in the pack's file itself: folder and name
+    own: Vec<(String, String)>,
+}
+/// Reads the list in a pack's file, which may be here or far away.
+fn read_list<R: std::io::Read + std::io::Seek>(z: &mut zip::ZipArchive<R>) -> Result<List, String> {
+    use std::io::Read;
+    let mut read = |n: &str| -> Option<serde_json::Value> {
+        let mut t = String::new();
+        z.by_name(n).ok()?.take(30_000_000).read_to_string(&mut t).ok()?;
+        serde_json::from_str(t.trim_start_matches('\u{feff}')).ok()
+    };
+    let mut l = match (read("modrinth.index.json"), read("manifest.json")) {
+        (Some(v), _) => read_mrpack(&v)?,
+        (_, Some(v)) => read_curse(&v, curse::by_ids)?,
+        _ => return Err("This isn't a pack from Modrinth or CurseForge.".into()),
+    };
+    l.own = own_files(z.file_names(), &l.over);
+    Ok(l)
+}
+fn own_files<'a>(names: impl Iterator<Item = &'a str>, over: &[String]) -> Vec<(String, String)> {
+    names.filter_map(|n| {
+        let n = n.replace('\\', "/");
+        let (at, file) = over.iter().find_map(|o| n.strip_prefix(o.as_str()))?.split_once('/')?;
+        let e = if at == "mods" { ".jar" } else { ".zip" };
+        (KINDS.contains(&at) && !file.contains('/') && bare(file).to_lowercase().ends_with(e)).then(|| (at.to_string(), file.to_string()))
+    }).collect()
+}
+/// What is in a pack for the window, with the names and pictures in `about`.
+fn lay_out(l: &List, about: &HashMap<String, Hit>) -> Within {
+    let one = |pid: &str, at: &str, file: &str, hand: bool| Held {
+        // what the author writes about it isn't shown here
+        hit: about.get(pid).map(|h| Hit { desc: String::new(), ..h.clone() }).unwrap_or_else(|| Hit { title: bare(file).trim_end_matches(".jar").trim_end_matches(".zip").to_string(), ..Default::default() }),
+        at: at.into(),
+        off: file.ends_with(".disabled"),
+        hand,
+    };
+    let split = |p: &Path| Some((p.parent()?.to_str()?.replace('\\', "/"), p.file_name()?.to_str()?.to_string()));
+    let mut list: Vec<Held> = l.files.iter().filter_map(|f| { let (at, n) = split(&f.to)?; KINDS.contains(&at.as_str()).then(|| one(&f.pid, &at, &n, false)) }).collect();
+    list.extend(l.hand.iter().map(|v| one(&v.pid, v.at_folder(), &v.file, true)));
+    let there: HashSet<(String, String)> = l.files.iter().filter_map(|f| split(&f.to)).map(|(a, n)| (a, n.to_lowercase())).collect();
+    list.extend(l.own.iter().filter(|(a, n)| !there.contains(&(a.clone(), n.to_lowercase()))).map(|(a, n)| one("", a, n, false)));
+    list.sort_by_cached_key(|h| (KINDS.iter().position(|k| *k == h.at), h.hit.title.to_lowercase()));
+    Within { list, size: l.files.iter().map(|f| f.size).sum(), gone: l.gone }
+}
+/// Looks into a finished pack without downloading it. Kept while Phoenix runs, as a version never changes.
+fn within(v: &Ver) -> Result<Within, String> {
+    static SEEN: std::sync::LazyLock<Mutex<HashMap<String, Within>>> = std::sync::LazyLock::new(Default::default);
+    if let Some(w) = lock(&SEEN).get(&v.vid) {
+        return Ok(w.clone());
+    }
+    if v.url.is_empty() {
+        return Err("The makers of this pack only allow downloads on CurseForge itself, so Phoenix can't look inside first.".into());
+    }
+    let cf = curse::is(&v.vid);
+    let url = if cf { curse::place(&v.url) } else { v.url.clone() };
+    let far = far::Far::new(v.size, |a, b| if cf { curse::part(&url, a, b) } else { rinth::part(&url, a, b) });
+    let l = read_list(&mut zip::ZipArchive::new(far).map_err(|_| "Phoenix couldn't look inside this pack right now.")?)?;
+    let mut ids: Vec<String> = l.files.iter().map(|f| &f.pid).chain(l.hand.iter().map(|v| &v.pid)).filter(|p| !p.is_empty()).cloned().collect();
+    ids.sort();
+    ids.dedup();
+    let about = if cf { curse::names(&ids)? } else { projects(&ids)? }.into_iter().map(|h| (h.pid.clone(), h)).collect();
+    let w = lay_out(&l, &about);
+    let mut seen = lock(&SEEN);
+    if seen.len() > 30 {
+        seen.clear();
+    }
+    seen.insert(v.vid.clone(), w.clone());
+    Ok(w)
+}
+#[tauri::command(async)]
+pub fn craft_within(pid: String, mc: String, loader: String) -> Result<Within, String> {
+    let l = if curse::is(&pid) { curse::pack_versions(&pid, &mc, &loader)? } else { rinth::pack_versions(&pid, &mc, &loader)? };
+    within(rinth::best(&l).ok_or("This pack has nothing to download.")?)
+}
+/// Said while a pack is fetched.
+fn ahead(all: usize, hand: usize) -> String {
+    let files = if all == 1 { "1 file".to_string() } else { format!("{all} files") };
+    match hand { 0 => format!("{files}, none by hand"), n => format!("{files}, {n} of them by hand afterwards") }
 }
 fn read_mrpack(v: &serde_json::Value) -> Result<List, String> {
     if v["formatVersion"] != 1 || v["game"] != "minecraft" {
@@ -955,7 +1123,7 @@ fn read_mrpack(v: &serde_json::Value) -> Result<List, String> {
     for f in v["files"].as_array().ok_or(BAD)?.iter().filter(|f| f["env"]["client"] != "unsupported") {
         let to = f["path"].as_str().and_then(files::inside).ok_or(OUTSIDE)?;
         let url = f["downloads"].as_array().into_iter().flatten().filter_map(|u| u.as_str()).find(|u| HOSTS.iter().any(|h| u.starts_with(h))).ok_or("This pack gets a file from a place Phoenix doesn't know, so it stopped.")?;
-        files.push(Piece { to, url: url.into(), sha: f["hashes"]["sha512"].as_str().unwrap_or("").into(), size: f["fileSize"].as_u64().unwrap_or(0), cf: false });
+        files.push(Piece { to, url: url.into(), sha: f["hashes"]["sha512"].as_str().unwrap_or("").into(), size: f["fileSize"].as_u64().unwrap_or(0), cf: false, pid: url.strip_prefix(HOSTS[0]).and_then(|u| u.strip_prefix("data/")?.split('/').next()).unwrap_or("").into() });
     }
     Ok(List { name: v["name"].as_str().unwrap_or("").into(), mc, loader, build, files, over: vec!["overrides/".into(), "client-overrides/".into()], ..Default::default() })
 }
@@ -988,7 +1156,7 @@ fn read_curse(v: &serde_json::Value, ask: impl FnOnce(&[String]) -> Result<Vec<V
         if f.url.is_empty() {
             l.hand.push(f);
         } else {
-            l.files.push(Piece { to: Path::new(f.at_folder()).join(if *on { f.file.clone() } else { format!("{}.disabled", f.file) }), url: f.url, sha: f.sha, size: f.size, cf: true });
+            l.files.push(Piece { to: Path::new(f.at_folder()).join(if *on { f.file.clone() } else { format!("{}.disabled", f.file) }), url: f.url, sha: f.sha, size: f.size, cf: true, pid: f.pid });
         }
     }
     l.gone = want.len().saturating_sub(names.len());
@@ -998,19 +1166,12 @@ fn read_curse(v: &serde_json::Value, ask: impl FnOnce(&[String]) -> Result<Vec<V
 fn unpack(shop: &Shop, file: &Path, hit: &Hit, mem: u32, step: &Step) -> Result<(Pack, String), String> {
     use std::io::Read;
     let mut z = zip::ZipArchive::new(std::io::BufReader::new(fs::File::open(file).map_err(|_| BAD)?)).map_err(|_| BAD)?;
-    let mut read = |n: &str| -> Option<serde_json::Value> {
-        let mut t = String::new();
-        z.by_name(n).ok()?.take(30_000_000).read_to_string(&mut t).ok()?;
-        serde_json::from_str(t.trim_start_matches('\u{feff}')).ok()
-    };
-    let List { name, mc, loader, build: build_, files: l, over, hand, gone } = match (read("modrinth.index.json"), read("manifest.json")) {
-        (Some(v), _) => read_mrpack(&v)?,
-        (_, Some(v)) => {
-            step.say("Asking CurseForge for its files", 0.0);
-            read_curse(&v, curse::by_ids)?
-        }
-        _ => return Err("This isn't a pack from Modrinth or CurseForge.".into()),
-    };
+    step.say("Reading its list", 0.0);
+    let list = read_list(&mut z)?;
+    // the same count as on the pack's page
+    let w = lay_out(&list, &HashMap::new());
+    step.note(ahead(w.list.len(), w.hand()));
+    let List { name, mc, loader, build: build_, files: l, over, hand, gone, .. } = list;
     let total: u64 = l.iter().map(|f| f.size).sum();
     if total + 2_000_000_000 > free(&shop.home()) {
         return Err(format!("This pack takes {}, and there isn't that much room on the drive.", rinth::size(total)));
@@ -1088,6 +1249,14 @@ fn unpack(shop: &Shop, file: &Path, hit: &Hit, mem: u32, step: &Step) -> Result<
 mod tests {
     use super::*;
 
+    #[test]
+    fn knows_shader_mods() {
+        let m = |mid: &str, file: &str, on| Mod { at: "mods".into(), mid: mid.into(), file: file.into(), on, ..Default::default() };
+        assert!(shader_mod(&[m("sodium", "sodium.jar", true), m("irisflw", "iris-flywheel-compat.jar", true)]).is_none());
+        assert_eq!(shader_mod(&[m("oculus", "o.jar", false), m("", "OptiFine_1.20.1_HD_U.jar", true)]).unwrap().file, "OptiFine_1.20.1_HD_U.jar");
+        assert!(!shader_mod(&[m("iris", "iris-1.jar", false)]).unwrap().on);
+    }
+
     fn pack(n: &str) -> Pack {
         let d = std::env::temp_dir().join(format!("phoenix-craft-{n}-{}", std::process::id()));
         let _ = fs::remove_dir_all(&d);
@@ -1107,6 +1276,18 @@ mod tests {
         assert_eq!(l.files.iter().map(|f| f.to.to_string_lossy().into_owned()).collect::<Vec<_>>(), ["mods\\a.jar", "mods\\b.jar.disabled", "resourcepacks\\c.zip"]);
         assert!(read_curse(&m("forge-47.2.0", serde_json::json!([{"fileID": 1}])), |_| Ok(vec![v(1, "..\\x.jar", "u", "forge")])).is_err());
         assert!(read_curse(&m("odd-1", serde_json::json!([])), |_| Ok(vec![])).is_err());
+    }
+    #[test]
+    fn says_what_is_in_a_pack() {
+        let own = own_files(["over/mods/Own-1.jar", "over/mods/a.jar", "over/mods/sub/x.jar", "over/config/a.jar", "over/shaderpacks/s.zip", "manifest.json", "over/mods/off.jar.disabled"].into_iter(), &["over/".into()]);
+        assert_eq!(own.len(), 4);
+        let f = |to: &str, pid: &str| Piece { to: to.into(), url: String::new(), sha: String::new(), size: 5, cf: true, pid: pid.into() };
+        let l = List { files: vec![f("mods\\a.jar", "cf:1"), f("resourcepacks\\t.zip", ""), f("config\\c.txt", "")], hand: vec![Ver { pid: "cf:2".into(), file: "h.jar".into(), ..Default::default() }], gone: 1, own, ..Default::default() };
+        let w = lay_out(&l, &[("cf:1".to_string(), Hit { pid: "cf:1".into(), title: "Zed".into(), desc: "long".into(), ..Default::default() })].into());
+        assert_eq!((w.count("mods"), w.count("resourcepacks"), w.count("shaderpacks"), w.hand(), w.gone, w.size), (4, 1, 1, 1, 1, 15));
+        assert_eq!(w.list.iter().map(|h| h.hit.title.as_str()).collect::<Vec<_>>(), ["h", "off", "Own-1", "Zed", "t", "s"]);
+        assert!(w.list[0].hand && w.list[1].off && w.list[3].hit.desc.is_empty());
+        assert_eq!((ahead(300, 0), ahead(300, 4)), ("300 files, none by hand".into(), "300 files, 4 of them by hand afterwards".into()));
     }
     #[test]
     fn a_new_file_takes_the_place_of_the_old_one() {

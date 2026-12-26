@@ -14,6 +14,8 @@ const MINECRAFT: u32 = 432;
 const PICS: &str = "https://media.forgecdn.net/";
 /// What kind each project is and where its page is, for as long as Phoenix runs
 static KNOWN: LazyLock<Mutex<HashMap<u32, (u32, String)>>> = LazyLock::new(Default::default);
+/// What was read about projects lately, so a long list isn't asked for twice
+static HITS: LazyLock<Mutex<HashMap<u32, Hit>>> = LazyLock::new(Default::default);
 
 pub const KEYLESS: &str = "CurseForge's search isn't in this version of Phoenix.";
 
@@ -102,7 +104,9 @@ fn hit(v: &Value) -> Hit {
     let n = v["id"].as_u64().unwrap_or(0) as u32;
     let p = s(&v["links"]["websiteUrl"]);
     lock(&KNOWN).insert(n, (v["classId"].as_u64().unwrap_or(0) as u32, if page(&p) { p } else { String::new() }));
-    Hit { pid: format!("cf:{n}"), title: super::rinth::clean(&s(&v["name"])), desc: super::rinth::clean(&s(&v["summary"])), icon: logo(&v["logo"]), downloads: v["downloadCount"].as_f64().unwrap_or(0.0) as u64, by: s(&v["authors"][0]["name"]), ..Default::default() }
+    let h = Hit { pid: format!("cf:{n}"), title: super::rinth::clean(&s(&v["name"])), desc: super::rinth::clean(&s(&v["summary"])), icon: logo(&v["logo"]), downloads: v["downloadCount"].as_f64().unwrap_or(0.0) as u64, by: s(&v["authors"][0]["name"]), ..Default::default() };
+    lock(&HITS).insert(n, h.clone());
+    h
 }
 /// The small picture. CurseForge makes none of some .webp pictures, so those come in full.
 fn logo(v: &Value) -> String {
@@ -268,11 +272,22 @@ pub fn pic(u: &str) -> bool {
     u.starts_with(PICS)
 }
 fn many(ids: &[u32]) -> Result<Vec<Value>, String> {
-    let mut out = vec![];
-    for c in ids.chunks(200) {
-        out.extend(ask("/mods", &[], Some(json!({ "modIds": c, "filterPcOnly": false })))?["data"].as_array_mut().map(std::mem::take).unwrap_or_default());
+    let mut l: Vec<(&[u32], Result<Vec<Value>, String>)> = ids.chunks(100).map(|c| (c, Ok(vec![]))).collect();
+    super::each(&mut l, 5, |x| x.1 = ask("/mods", &[], Some(json!({ "modIds": x.0, "filterPcOnly": false }))).map(|mut v| v["data"].as_array_mut().map(std::mem::take).unwrap_or_default()));
+    Ok(l.into_iter().map(|x| x.1).collect::<Result<Vec<_>, _>>()?.concat())
+}
+/// Names and pictures, from what was read before where that is there.
+pub fn names(ids: &[String]) -> Result<Vec<Hit>, String> {
+    let ids: Vec<u32> = ids.iter().filter_map(|i| num(i)).collect();
+    let (mut l, mut rest) = (vec![], vec![]);
+    {
+        let have = lock(&HITS);
+        ids.iter().for_each(|i| match have.get(i) { Some(h) => l.push(h.clone()), None => rest.push(*i) });
     }
-    Ok(out)
+    if !rest.is_empty() {
+        l.extend(many(&rest)?.iter().map(hit));
+    }
+    Ok(l)
 }
 pub fn projects(ids: &[String]) -> Result<Vec<Hit>, String> {
     Ok(many(&ids.iter().filter_map(|i| num(i)).collect::<Vec<_>>())?.iter().map(hit).collect())
@@ -345,11 +360,10 @@ pub fn fitting(p: &Pack, pid: &str) -> Result<Vec<Ver>, String> {
     Ok(l)
 }
 pub fn by_ids(ids: &[String]) -> Result<Vec<Ver>, String> {
-    let mut out = vec![];
-    for c in ids.iter().filter_map(|i| num(i)).collect::<Vec<_>>().chunks(200) {
-        out.extend(all(&ask("/mods/files", &[], Some(json!({ "fileIds": c })))?)?);
-    }
-    Ok(out)
+    let ids: Vec<u32> = ids.iter().filter_map(|i| num(i)).collect();
+    let mut l: Vec<(&[u32], Result<Vec<Ver>, String>)> = ids.chunks(100).map(|c| (c, Ok(vec![]))).collect();
+    super::each(&mut l, 5, |x| x.1 = ask("/mods/files", &[], Some(json!({ "fileIds": x.0 }))).and_then(|v| all(&v)));
+    Ok(l.into_iter().map(|x| x.1).collect::<Result<Vec<_>, _>>()?.concat())
 }
 /// Which files CurseForge knows, by their fingerprints.
 pub fn by_prints(prints: &[u32]) -> Result<Vec<(u32, Ver)>, String> {
@@ -382,16 +396,40 @@ pub fn cdn(u: &str) -> bool {
 }
 /// Opens a file for reading. Every step on the way is looked at before the key goes there.
 pub fn open(url: &str) -> Result<ureq::http::Response<ureq::Body>, String> {
+    open_at(url, None)
+}
+/// Where a file really is, so its pieces don't take the long way each time.
+pub fn place(url: &str) -> String {
+    let there = || -> Option<String> {
+        let url = url.replace(' ', "%20");
+        let r = ureq::get(at(Some(&url).filter(|u| cdn(u))?)).header("User-Agent", AGENT).header("x-api-key", key()?).config().max_redirects(0).max_redirects_will_error(false).timeout_global(Some(Duration::from_secs(20))).http_status_as_error(false).build().call().ok()?;
+        Some(r.headers().get("location")?.to_str().ok()?.replace(' ', "%20")).filter(|u| cdn(u))
+    };
+    there().unwrap_or_else(|| url.into())
+}
+/// A piece of a file, from the first to the last byte.
+pub fn part(url: &str, from: u64, to: u64) -> Result<Vec<u8>, String> {
+    super::rinth::piece(open_at(url, Some((from, to)))?, to - from + 1)
+}
+fn open_at(url: &str, range: Option<(u64, u64)>) -> Result<ureq::http::Response<ureq::Body>, String> {
+    // the first address only sends on to the next, and fails when it's asked for a piece
+    let mut now = !url.starts_with("https://edge.");
     let k = key().ok_or(KEYLESS)?;
     let mut url = url.replace(' ', "%20");
     for _ in 0..5 {
         if !cdn(&url) {
             break;
         }
-        let r = ureq::get(at(&url)).header("User-Agent", AGENT).header("x-api-key", k).config().max_redirects(0).max_redirects_will_error(false).timeout_connect(Some(Duration::from_secs(20))).timeout_global(Some(Duration::from_secs(1200))).http_status_as_error(false).build().call().map_err(|_| "CurseForge's file server can't be reached right now.")?;
+        let mut r = ureq::get(at(&url)).header("User-Agent", AGENT).header("x-api-key", k);
+        if let Some((a, b)) = range.filter(|_| now) {
+            r = r.header("Accept-Encoding", "identity").header("Range", format!("bytes={a}-{b}"));
+        }
+        let r = r.config().max_redirects(0).max_redirects_will_error(false).timeout_connect(Some(Duration::from_secs(20))).timeout_global(Some(Duration::from_secs(1200))).http_status_as_error(false).build().call().map_err(|_| "CurseForge's file server can't be reached right now.")?;
         match r.status().as_u16() {
-            200 => return Ok(r),
+            200 if range.is_some() && !now => now = true,
+            200 | 206 => return Ok(r),
             300..=399 => {
+                now = true;
                 let to = r.headers().get("location").and_then(|l| l.to_str().ok()).unwrap_or("");
                 url = if to.starts_with('/') { format!("https://{}{to}", url[8..].split('/').next().unwrap_or("")) } else { to.replace(' ', "%20") };
             }

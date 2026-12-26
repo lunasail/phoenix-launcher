@@ -55,6 +55,8 @@ pub struct Ctx {
     pub now: RwSignal<Option<Now>>,
     pub sel: RwSignal<String>,
     pub panel: RwSignal<Panel>,
+    /// The settings lie over the page that is open, which stays as it is
+    pub over: RwSignal<bool>,
     pub fly: RwSignal<Option<String>>,
     /// What the search box should start with
     pub find: RwSignal<String>,
@@ -100,6 +102,7 @@ impl Ctx {
             now: RwSignal::new(None),
             sel: RwSignal::new(String::new()),
             panel: RwSignal::new(Panel::None),
+            over: RwSignal::new(false),
             fly: RwSignal::new(None),
             find: RwSignal::new(String::new()),
             pins: RwSignal::new(vec![]),
@@ -133,6 +136,19 @@ impl Ctx {
     }
     /// Goes to a page, but asks first when edits would be lost.
     pub fn open(&self, p: Panel) {
+        if p == Panel::Settings && self.covers() {
+            if self.panel.get_untracked() == Panel::Craft {
+                panels::turn_to(panels::CRAFT);
+            }
+            return self.over.set(true);
+        }
+        if self.over.get_untracked() {
+            self.over.set(false);
+            // closing takes away the settings and nothing else
+            if p == Panel::None {
+                return;
+            }
+        }
         if self.panel.get_untracked() != Panel::Edit {
             return self.panel.set(p);
         }
@@ -149,6 +165,14 @@ impl Ctx {
             },
             Duration::ZERO,
         );
+    }
+    /// Whether settings go on top of what is open. The Quest Log and Atlas have a page of their own for them, except over the packs.
+    fn covers(&self) -> bool {
+        match self.panel.get_untracked() {
+            Panel::Craft => true,
+            Panel::None | Panel::Settings | Panel::Search => false,
+            _ => matches!(untrack(|| self.look()), "tree" | "focus"),
+        }
     }
     /// Changes a setting and saves it.
     pub fn tune(&self, f: impl Fn(&mut Settings)) {
@@ -278,7 +302,7 @@ fn Ways() -> impl IntoView {
     let page = |k: &str| match k { "pals" => Panel::Friends, "cal" => Panel::Calendar, "add" => Panel::Add(None), "gear" => Panel::Settings, "mc" => Panel::Craft, _ => Panel::None };
     move || (c.look() == "tree").then(|| view! {
         <div class="ways">{ALL.map(|(k, name, pic)| {
-            let on = move || match (k, c.panel.get()) { ("pals", Panel::Friends) | ("cal", Panel::Calendar) | ("add", Panel::Add(_)) | ("gear", Panel::Settings) | ("mc", Panel::Craft) => true, _ => false };
+            let on = move || match (k, c.panel.get()) { ("gear", _) if c.over.get() => true, ("pals", Panel::Friends) | ("cal", Panel::Calendar) | ("add", Panel::Add(_)) | ("gear", Panel::Settings) | ("mc", Panel::Craft) => true, _ => false };
             view! { <button class=format!("way w-{k}") class:on=on aria-label=name title=if k == "gear" { "Settings, Ctrl ," } else { name }
                 on:click=move |_| if k == "ship" { c.sail(true) } else { c.open(if untrack(on) { Panel::None } else { page(k) }) }
                 inner_html=if pic.is_empty() { svg("gear") } else { format!(r#"<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.800" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">{pic}</svg>"#) }></button> }
@@ -322,6 +346,32 @@ fn Bar() -> impl IntoView {
     }
 }
 
+/// Keys while the settings lie over a page. True when the page under them may not hear one.
+fn over_keys(c: Ctx, e: &web_sys::KeyboardEvent) -> bool {
+    if !c.over.get_untracked() || c.vk.get_untracked() || e.ctrl_key() || e.key() == "F5" {
+        return false;
+    }
+    let way = match e.key().as_str() { "ArrowLeft" => (-1.0, 0.0), "ArrowRight" => (1.0, 0.0), "ArrowUp" => (0.0, -1.0), "ArrowDown" => (0.0, 1.0), _ => (0.0, 0.0) };
+    if e.key() == "Escape" {
+        c.open(Panel::None);
+        e.prevent_default()
+    } else if !e.is_trusted() {
+        // these come from a controller, which presses nothing by itself
+        if way != (0.0, 0.0) {
+            if let Some(r) = document().query_selector(".ovr .box").ok().flatten() {
+                pad::walk(&r, way.0, way.1);
+                e.prevent_default()
+            }
+        } else if e.key() == "Enter" {
+            if let Some(b) = document().active_element().and_then(|b| b.dyn_into::<web_sys::HtmlElement>().ok()) {
+                b.click()
+            }
+        }
+    }
+    e.stop_immediate_propagation();
+    true
+}
+
 #[component]
 fn App() -> impl IntoView {
     let c = Ctx::new();
@@ -354,7 +404,7 @@ fn App() -> impl IntoView {
     on_cleanup(move || focus.remove());
 
     let keys = window_event_listener(leptos::ev::keydown, move |e| {
-        if extras::keys(c, &e) || craft::keys(c, desk, &e) {
+        if extras::keys(c, &e) || over_keys(c, &e) || craft::keys(c, desk, &e) {
             return;
         }
         let k = e.key();
@@ -418,6 +468,7 @@ fn App() -> impl IntoView {
 
     let look = Memo::new(move |_| c.look());
     let busy = Memo::new(move |_| match c.panel.get() { Panel::None => false, Panel::Craft => true, Panel::Search => look.get() != "atlas", _ => look.get() == "tree" });
+    Effect::new(move |_| if c.panel.get() == Panel::None { c.over.set(false) });
     pad::listen(c);
     extras::follow(c);
     extras::marks(c);
@@ -444,11 +495,12 @@ fn App() -> impl IntoView {
         <div class="app" class:rest=move || rest.get() class:calm=move || c.snap.with(|s| s.settings.calm) data-text=move || c.snap.with(|s| s.settings.text) data-theme=move || look.get() style=move || mood::hue(c)>
             {move || (!wide.get()).then(|| view! { <Bar /> })}
             <main prop:inert=move || c.pic.with(|p| p.is_some())>
-                <div class="stage" class:back=move || busy.get() prop:inert=move || busy.get()>{move || match look.get() { "atlas" => view! { <atlas::Atlas /> }.into_any(), "quest" => view! { <quest::Quest /> }.into_any(), "focus" => view! { <focus::Focus /> }.into_any(), _ => view! { <tree::Tree /><card::Card /> }.into_any() }}</div>
+                <div class="stage" class:back=move || busy.get() prop:inert=move || busy.get() || c.over.get()>{move || match look.get() { "atlas" => view! { <atlas::Atlas /> }.into_any(), "quest" => view! { <quest::Quest /> }.into_any(), "focus" => view! { <focus::Focus /> }.into_any(), _ => view! { <tree::Tree /><card::Card /> }.into_any() }}</div>
                 {move || empty().then(|| view! { <div class="hello"><h2>{move || if c.snap.with(|s| s.scanning) { "Looking for your games" } else { "No games found yet" }}</h2><p>"Phoenix checks Steam, Epic, Xbox and your own folders."</p>
                     {move || (!c.snap.with(|s| s.scanning)).then(|| view! { <button class="act" on:click=move |_| c.panel.set(Panel::Add(None))>"Add a game"</button> })}</div> })}
                 <mood::Scene />
                 <div class="veil" class:on=move || busy.get() on:click=move |_| c.open(Panel::None)></div>
+                <div class="und" prop:inert=move || c.over.get()>
                 <parts::Layer open=is(Panel::Study) cls="cdx"><card::Study /></parts::Layer>
                 <parts::Layer open=is(Panel::Calendar) cls="cdx cax"><cal::Calendar /></parts::Layer>
                 <parts::Layer open=is(Panel::Friends) cls="cdx cax"><friends::Page /></parts::Layer>
@@ -457,6 +509,8 @@ fn App() -> impl IntoView {
                 <parts::Layer open=Signal::derive(move || matches!(c.panel.get(), Panel::Add(_)) && look.get() == "tree") cls="ovl"><panels::Add of=add.get_untracked() /></parts::Layer>
                 <parts::Layer open=is(Panel::Settings) cls="ovl"><panels::Settings_ /></parts::Layer>
                 <craft::Page />
+                </div>
+                <parts::Layer open=c.over.into() cls="ovl ovr"><div class="ovb" on:click=move |_| c.open(Panel::None)></div><panels::Settings_ /></parts::Layer>
                 <div class="toasts" role="status">{move || c.toast.get().map(|(t, bad, _)| view! { <div class="toast" class:bad=bad>{t}</div> })}</div>
             </main>
             <extras::Viewer />

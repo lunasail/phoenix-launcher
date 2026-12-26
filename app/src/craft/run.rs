@@ -66,46 +66,59 @@ pub fn is_running(p: &Pack) -> bool {
     let me = [(p.id.clone(), p.dir.to_lowercase())];
     crate::clock::Procs::default().list().iter().any(|l| is_java(&l.1) && named(&start_line(l.0), &me).is_some())
 }
+/// Since when each pack ran, and its seconds so far
+pub type Times = HashMap<String, (i64, f64)>;
 /// Remembers now and then how long a pack ran, so a power cut loses a minute at most.
-pub fn during(app: &AppHandle, id: &str, start: i64, secs: u64) {
+pub fn during(app: &AppHandle, times: &Times) {
     let shop = app.state::<Shop>();
-    lock(&shop.keep).open = Some((id.into(), start, secs));
+    lock(&shop.keep).ran = times.iter().map(|(id, t)| (id.clone(), t.0, t.1 as u64)).collect();
     let _ = shop.save();
 }
-/// Adds what was played to its pack.
-pub fn keep_time(app: &AppHandle, id: &str, start: i64, secs: u64) {
+/// Whose turn it is on the clock: the pack in front, or else the one that had it before.
+pub fn turn(on: &[(u32, String)], front: u32, was: Option<String>) -> Option<String> {
+    on.iter().find(|p| p.0 == front).or_else(|| on.iter().find(|p| Some(&p.1) == was.as_ref())).or(on.last()).map(|p| p.1.clone()).or(was)
+}
+/// Adds what was played to each pack, unless the whole run was too short to count.
+pub fn keep_time(app: &AppHandle, times: Times, counts: bool) {
     let shop = app.state::<Shop>();
     {
         let mut k = lock(&shop.keep);
         k.open = None;
-        if let Some(p) = k.packs.iter_mut().find(|p| p.id == id).filter(|_| secs >= 30) {
-            p.own += secs;
-            p.last = p.last.max(start + secs as i64);
+        k.ran.clear();
+        for (id, (start, secs)) in times.into_iter().filter(|_| counts) {
+            if let Some(p) = k.packs.iter_mut().find(|p| p.id == id) {
+                p.own += secs as u64;
+                p.last = p.last.max(start + secs as i64);
+            }
         }
     }
     let _ = shop.save();
     let _ = app.emit("craft", ());
 }
-/// What was still running when Phoenix closed last time, and which pack a game that still runs belongs to.
-pub fn left(app: &AppHandle, goes_on: bool) -> Option<String> {
-    let open = lock(&app.state::<Shop>().keep).open.clone();
-    let (id, start, secs) = open?;
-    if goes_on {
-        return Some(id);
+/// What was still running when Phoenix closed last time. It is given back when the game still runs.
+pub fn left(app: &AppHandle, goes_on: bool, least: u64) -> Times {
+    let times: Times = {
+        let k = lock(&app.state::<Shop>().keep).clone();
+        // older versions only remembered one
+        k.ran.into_iter().chain(k.open).map(|(id, start, secs)| (id, (start, secs as f64))).collect()
+    };
+    if goes_on || times.is_empty() {
+        return times;
     }
-    keep_time(app, &id, start, secs);
-    None
+    let all: f64 = times.values().map(|t| t.1).sum();
+    keep_time(app, times, all >= least as f64);
+    Times::new()
 }
 /// Minecraft as a game in the library, once there is a pack or a launcher for it.
 pub fn home_game(app: &AppHandle) -> Option<Game> {
     let shop = app.state::<Shop>();
-    let packs = lock(&shop.keep).packs.clone();
+    let (packs, past) = { let k = lock(&shop.keep); (k.packs.clone(), k.past) };
     let there = prism::found(&packs);
     if packs.is_empty() && there.is_empty() && start::launcher() == "none" {
         return None;
     }
     // hours Prism counted, whether the pack was copied or not
-    let secs: u64 = packs.iter().map(|p| p.base).chain(there.iter().map(|f| f.pack.base)).sum();
+    let secs: u64 = packs.iter().map(|p| p.base).chain(there.iter().map(|f| f.pack.base)).sum::<u64>() + past;
     let last = packs.iter().chain(there.iter().map(|f| &f.pack)).map(|p| p.last).max().unwrap_or(0);
     let home = shop.home();
     Some(Game { id: MINE.into(), title: "Minecraft".into(), src: "Minecraft".into(), installed: true, launch: "packs".into(), store_min: secs / 60, last, dir: if home.is_dir() { home.to_string_lossy().into_owned() } else { String::new() }, ..Default::default() })
@@ -114,6 +127,16 @@ pub fn home_game(app: &AppHandle) -> Option<Game> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn whose_turn_it_is() {
+        let on = |l: &[(u32, &str)]| l.iter().map(|x| (x.0, x.1.to_string())).collect::<Vec<_>>();
+        let t = |l: &[(u32, &str)], front, was: Option<&str>| turn(&on(l), front, was.map(String::from));
+        assert_eq!(t(&[(1, "a"), (2, "b")], 1, Some("b")).as_deref(), Some("a"));
+        assert_eq!(t(&[(1, "a"), (2, "b")], 9, Some("a")).as_deref(), Some("a"));
+        assert_eq!(t(&[(2, "b")], 9, Some("a")).as_deref(), Some("b"));
+        assert_eq!((t(&[], 9, Some("a")).as_deref(), t(&[], 9, None)), (Some("a"), None));
+    }
 
     #[test]
     fn finds_the_pack_in_a_start_line() {

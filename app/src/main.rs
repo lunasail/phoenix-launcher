@@ -71,6 +71,8 @@ struct Data {
     /// Descriptions from Wikipedia for games the store doesn't have, by plain title. Empty when there is none.
     stories: HashMap<String, (i64, String)>,
     tag_names: HashMap<u32, String>,
+    /// Prism's hours and Phoenix's are added up for Minecraft now, and hours typed in before know that
+    summed: bool,
     /// What planned games ask of a PC: when it was read, the minimum and the recommended
     reqs: HashMap<u32, (i64, Wants, Wants)>,
 }
@@ -422,6 +424,18 @@ fn close_session(d: &mut Data, id: &str, start: i64, secs: u64, end: i64, ran: (
     }
 }
 
+/// Hours typed in for Minecraft count from what was seen then. That was the larger of two numbers once, and is their sum now.
+fn add_up(d: &mut Data) {
+    if !std::mem::replace(&mut d.summed, true) {
+        for g in d.games.iter_mut().filter(|g| g.src == "Minecraft") {
+            let more = g.seen() - g.store_min.max(g.own_secs / 60);
+            if let Some(f) = &mut g.fix {
+                f.1 += more;
+            }
+        }
+    }
+}
+
 /// Closes what was still running when Phoenix left. After an update in the middle of a game nothing is closed:
 /// its clock goes on, and what comes back is the game whose clock was paused by hand.
 fn come_back(d: &mut Data, t: i64) -> Option<String> {
@@ -508,7 +522,9 @@ fn play_clock(app: AppHandle) {
     // a game that ran during an update goes on where it was, and one that was closed meanwhile ends like any other
     let mut runs: HashMap<String, Run> = st.data.lock().unwrap().open.iter().map(|(id, (start, secs))| (id.clone(), Run { clock: clock::Clock::from(*secs), start: *start, gone: 0, moded: true, ran: Default::default() })).collect();
     let mut javas = HashMap::new();
-    let mut pack = craft::left(&app, runs.contains_key(craft::MINE));
+    let least = st.data.lock().unwrap().settings.mini as u64 * 60;
+    let mut times = craft::left(&app, runs.contains_key(craft::MINE), least);
+    let mut pack = times.iter().max_by_key(|t| t.1.0).map(|t| t.0.clone());
     let mut last = Instant::now();
     let mut n = 0u32;
     // open only while a game runs: None wasn't tried yet
@@ -537,12 +553,13 @@ fn play_clock(app: AppHandle) {
                 s.1.push(*pid);
             }
         }
-        for (pid, id) in craft::find_running(&app, &list, &mut javas) {
+        let packs = craft::find_running(&app, &list, &mut javas);
+        for (pid, _) in &packs {
             let s = seen.entry(craft::MINE).or_default();
-            s.0 |= pid == front;
-            s.1.push(pid);
-            pack = Some(id);
+            s.0 |= *pid == front;
+            s.1.push(*pid);
         }
+        pack = craft::turn(&packs, front, pack);
         // the game in front is the one to show, otherwise the one started last
         let mut now: Option<((bool, i64, String), Now)> = None;
         let mut ended = false;
@@ -558,8 +575,14 @@ fn play_clock(app: AppHandle) {
             let limit = games.iter().find(|g| g.0 == *id).and_then(|g| g.2).unwrap_or(set.idle);
             let r = runs.entry(id.to_string()).or_insert_with(|| Run { clock: Default::default(), start: unix(), gone: 0, moded: false, ran: Default::default() });
             r.gone = 0;
+            let was = r.clock.secs;
             // a clock paused by hand waits for a hand
             let state = if held.as_deref() == Some(*id) { "held" } else { r.clock.tick(dt, *is_front || !set.front, idle, (limit > 0).then_some(limit as f64 * 60.0)) };
+            // what Minecraft's clock gains or gives back belongs to one pack
+            if let Some(p) = pack.as_ref().filter(|_| *id == craft::MINE) {
+                let t = times.entry(p.clone()).or_insert_with(|| (unix(), 0.0));
+                t.1 = (t.1 + r.clock.secs - was).max(0.0);
+            }
             if ear.is_some() {
                 perf::take(pids, &mut r.ran, if matches!(ear, Some(Some(_))) { dt } else { 0.0 }, state == "on");
                 if let (Some(t), "on") = (heat, state) {
@@ -590,8 +613,9 @@ fn play_clock(app: AppHandle) {
                 return true;
             }
             close_session(&mut st.data.lock().unwrap(), id, r.start, r.clock.secs as u64, unix() - r.gone as i64, r.ran.sum());
-            if let Some(p) = pack.take_if(|_| id == craft::MINE) {
-                craft::keep_time(&app, &p, r.start, r.clock.secs as u64);
+            if id == craft::MINE {
+                pack = None;
+                craft::keep_time(&app, std::mem::take(&mut times), r.clock.secs as u64 >= set.mini as u64 * 60);
             }
             mode_off(&app, id.clone());
             st.edge.held.lock().unwrap().take_if(|h| h == id);
@@ -610,8 +634,8 @@ fn play_clock(app: AppHandle) {
         if !runs.is_empty() {
             st.data.lock().unwrap().open = runs.iter().map(|(k, r)| (k.clone(), (r.start, r.clock.secs as u64))).collect();
             if n % 60 == 0 {
-                if let (Some(r), Some(p)) = (runs.get(craft::MINE), &pack) {
-                    craft::during(&app, p, r.start, r.clock.secs as u64);
+                if runs.contains_key(craft::MINE) {
+                    craft::during(&app, &times);
                 }
                 st.save();
             }
@@ -1096,7 +1120,7 @@ fn open_window(app: &AppHandle) -> tauri::Result<tauri::WebviewWindow> {
 fn main() {
     tauri::Builder::default()
         .plugin(tauri_plugin_single_instance::init(|app, args, _| if args.iter().any(|a| a == "--quit") { quit(app) } else { show(app) }))
-        .invoke_handler(tauri::generate_handler![snapshot, voice::sounded, live::friend, rescan, launch, open_store, patch, set_settings, details, search, match_game, pick_exe, pick_dir, default_dirs, add_game, win, link, link_cancel, unlink, sync, track, open_tracker, page, edit, remove, open_url, edge::edge_state, edge::edge_peek, edge::hold, edge::goto, edge::goto_take, album, album_hide, album_reset, album_show, deeds, mode_info, marks, live::friends, live::places, live::sky, live::power, guide::guide_pick, guide::guide_open, guide::guide_out, update_check, update_now, perf_state, perf_allow, specs::specs, pulse::pulse, near::alike, near::firsts, near::fits, gone::leave_plan, gone::leave, gone::leave_stop, gone::leave_folder, craft::craft_state, craft::craft_stop, craft::craft_home, craft::craft_copy, craft::craft_versions, craft::craft_counts, craft::craft_new, craft::craft_mods, craft::craft_look, craft::craft_search, craft::craft_about, craft::craft_about_file, craft::craft_plan, craft::craft_install, craft::craft_update, craft::craft_switch, craft::craft_drop, craft::craft_points, craft::craft_back, craft::craft_play, craft::craft_open, craft::craft_tune, craft::craft_folder, craft::craft_forget, craft::craft_pack, craft::craft_file, craft::hand::craft_wait, craft::hand::craft_wait_stop, craft::sign::craft_sign_in, craft::sign::craft_sign_stop, craft::sign::craft_sign_page, craft::sign::craft_sign_out, craft::sign::craft_way])
+        .invoke_handler(tauri::generate_handler![snapshot, voice::sounded, live::friend, rescan, launch, open_store, patch, set_settings, details, search, match_game, pick_exe, pick_dir, default_dirs, add_game, win, link, link_cancel, unlink, sync, track, open_tracker, page, edit, remove, open_url, edge::edge_state, edge::edge_peek, edge::hold, edge::goto, edge::goto_take, album, album_hide, album_reset, album_show, deeds, mode_info, marks, live::friends, live::places, live::sky, live::power, guide::guide_pick, guide::guide_open, guide::guide_out, update_check, update_now, perf_state, perf_allow, specs::specs, pulse::pulse, near::alike, near::firsts, near::fits, gone::leave_plan, gone::leave, gone::leave_stop, gone::leave_folder, craft::craft_state, craft::craft_stop, craft::craft_home, craft::craft_copy, craft::craft_versions, craft::craft_counts, craft::craft_new, craft::craft_mods, craft::craft_look, craft::craft_search, craft::craft_about, craft::craft_about_file, craft::craft_within, craft::craft_plan, craft::craft_shader, craft::craft_install, craft::craft_update, craft::craft_switch, craft::craft_drop, craft::craft_points, craft::craft_back, craft::craft_play, craft::craft_open, craft::craft_tune, craft::craft_javas, craft::craft_java, craft::craft_folder, craft::craft_forget, craft::craft_pack, craft::craft_file, craft::hand::craft_wait, craft::hand::craft_wait_stop, craft::sign::craft_sign_in, craft::sign::craft_sign_stop, craft::sign::craft_sign_page, craft::sign::craft_sign_out, craft::sign::craft_way])
         .register_asynchronous_uri_scheme_protocol("shot", |ctx, req, to| {
             let p = req.uri().path();
             let (kind, key) = (p.chars().nth(1).unwrap_or('f'), p.rsplit('/').next().unwrap_or("").to_string());
@@ -1118,6 +1142,7 @@ fn main() {
                 }),
                 Err(_) => Data::default(),
             };
+            add_up(&mut data);
             let held = come_back(&mut data, unix());
             // a game that still runs shows up within seconds, otherwise its mode is put back then
             if let Some(u) = &mut data.undo {
@@ -1190,6 +1215,16 @@ fn main() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn craft_hours_add_up() {
+        let g = |src: &str, fix| Game { src: src.into(), store_min: 6000, own_secs: 1200 * 60, fix, ..Default::default() };
+        assert_eq!((g("Minecraft", None).minutes(), g("Steam", None).minutes()), (7200, 6000));
+        let mut d = Data { games: vec![g("Minecraft", Some((50, 6000))), g("Steam", Some((50, 6000)))], ..Default::default() };
+        add_up(&mut d);
+        add_up(&mut d);
+        assert_eq!(d.games.iter().map(|g| g.minutes()).collect::<Vec<_>>(), [50, 50]);
+    }
 
     fn g(id: &str, src: &str) -> Game {
         Game { id: id.into(), title: id.into(), src: src.into(), installed: true, ..Default::default() }

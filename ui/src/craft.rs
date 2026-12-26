@@ -46,10 +46,15 @@ pub struct Desk {
     scroll: StoredValue<i32>,
     /// The version and loader a finished pack should be for, when the player chose any
     want: RwSignal<(String, String)>,
+    /// What Find mods looks for
+    kind: RwSignal<String>,
+    /// What packs without shaders would need for them, by pack, and which were asked about
+    shade: RwSignal<HashMap<String, Result<Option<Plan>, String>>>,
+    asked: StoredValue<HashSet<String>>,
 }
 impl Desk {
     pub fn new() -> Desk {
-        Desk { data: RwSignal::new(None), view: RwSignal::new(PACKS), at: RwSignal::new(String::new()), mods: RwSignal::new(vec![]), points: RwSignal::new(vec![]), trail: RwSignal::new(vec![]), bag: RwSignal::new(vec![]), plan: RwSignal::new(None), job: RwSignal::new(None), told: RwSignal::new(Default::default()), looking: RwSignal::new(false), looked: StoredValue::new(Default::default()), turn: StoredValue::new(0), scroll: StoredValue::new(0), want: RwSignal::new(Default::default()) }
+        Desk { data: RwSignal::new(None), view: RwSignal::new(PACKS), at: RwSignal::new(String::new()), mods: RwSignal::new(vec![]), points: RwSignal::new(vec![]), trail: RwSignal::new(vec![]), bag: RwSignal::new(vec![]), plan: RwSignal::new(None), job: RwSignal::new(None), told: RwSignal::new(Default::default()), looking: RwSignal::new(false), looked: StoredValue::new(Default::default()), turn: StoredValue::new(0), scroll: StoredValue::new(0), want: RwSignal::new(Default::default()), kind: RwSignal::new("mod".into()), shade: RwSignal::new(Default::default()), asked: StoredValue::new(Default::default()) }
     }
     fn pack(&self) -> Option<Pack> {
         let at = self.at.get();
@@ -61,7 +66,14 @@ impl Desk {
     fn go(&self, v: usize) {
         self.trail.set(vec![]);
         self.told.set(Default::default());
+        if v != FIND {
+            self.kind.set("mod".into());
+        }
         self.view.set(v);
+    }
+    fn shaders(&self) {
+        self.kind.set("shader".into());
+        self.go(FIND)
     }
     fn read(&self, w: Which) {
         if self.trail.with_untracked(|t| t.is_empty()) {
@@ -173,7 +185,7 @@ pub fn listen(c: Ctx, d: Desk) {
 }
 /// The page's own keys. True when nothing else may hear them.
 pub fn keys(c: Ctx, d: Desk, e: &web_sys::KeyboardEvent) -> bool {
-    if c.panel.get_untracked() != Panel::Craft || e.ctrl_key() || c.vk.get_untracked() {
+    if c.panel.get_untracked() != Panel::Craft || e.ctrl_key() || e.key() == "F5" || c.vk.get_untracked() {
         return false;
     }
     let on = document().active_element();
@@ -220,6 +232,10 @@ fn many(n: u64) -> String {
         1_000_000.. => format!("{:.1} million", n as f64 / 1e6),
         _ => commas(n),
     }
+}
+/// Minutes of Minecraft altogether.
+fn whole(c: Ctx) -> u64 {
+    c.snap.with(|s| s.games.iter().find(|g| g.id == MINE).map(|g| g.minutes()).unwrap_or(0))
 }
 fn played(p: &Pack) -> String {
     if p.secs() < 60 { "Not played yet".into() } else { hours(p.secs() / 60) }
@@ -374,7 +390,8 @@ fn Inner() -> impl IntoView {
     view! {
         <header class="mc-h">
             <button class="ib" aria-label="Back" title="Back" inner_html=svg("back") on:click=move |_| if !d.back() { c.open(Panel::None) }></button>
-            <h3>"Minecraft"</h3>{tabs}
+            <h3>"Minecraft"</h3>{move || Some(whole(c)).filter(|m| *m > 0).map(|m| view! { <span class="mc-tt" title="Every pack together, with packs that are only in Prism or were removed"><span class="ico" inner_html=svg("clock")></span>{format!("{} in all", hours(m))}</span> })}{tabs}
+            <button class="ib" aria-label="Settings" title="Java, memory and other settings" inner_html=svg("gear") on:click=move |_| c.open(Panel::Settings)></button>
             {move || d.data.with(|x| x.as_ref().filter(|x| !x.watch.is_empty()).map(|x| (x.packs.iter().find(|p| p.id == x.watch).map(|p| p.name.clone()).unwrap_or_default(), x.downloads.clone()))).map(|(n, dl)| view! {
                 <div class="mc-w" title=format!("Phoenix looks at new files in {dl}")><i></i>{match d.data.with(|x| x.as_ref().map(|x| x.hand.clone()).unwrap_or_default()) {
                     l if l.is_empty() => view! { <span>{format!("Waiting for a download for {n}")}</span> }.into_any(),
@@ -394,7 +411,7 @@ fn Inner() -> impl IntoView {
             _ => view! { <Prism /> }.into_any(),
         }}
         {move || d.job.get().map(|j| view! {
-            <div class="mc-j" role="status"><div><b>{if j.step.is_empty() { j.what } else { j.step }}</b><small>{format!("{} %", (j.part * 100.0) as u32)}</small></div><div class="mc-bar"><i style:width=format!("{:.1}%", j.part * 100.0)></i></div><button class="btn" on:click=move |_| api::send("craft_stop", api::None_ {})>"Stop"</button></div>
+            <div class="mc-j" role="status"><div><b>{if j.step.is_empty() { j.what } else { j.step }}</b><small>{format!("{} %", (j.part * 100.0) as u32)}</small></div><div class="mc-bar"><i style:width=format!("{:.1}%", j.part * 100.0)></i></div>{(!j.note.is_empty()).then(|| view! { <small>{j.note}</small> })}<button class="btn" on:click=move |_| api::send("craft_stop", api::None_ {})>"Stop"</button></div>
         })}
     }
 }
@@ -482,17 +499,70 @@ fn Packs() -> impl IntoView {
     };
     move || if look.get() == "focus" {
         view! { <div class="mc-b one"><div class="mc-fo">
-            {move || d.pack().map(|p| view! { <div class="mc-bg">{face(&p)}</div><div class="mc-hero">{face(&p)}<div><h2>{p.name.clone()}</h2><p>{format!("{}{}. {} mods, {}.", played(&p), if p.last > 0 { format!(", last {}", ago(p.last)) } else { String::new() }, p.mods, p.kind())}</p><Gate /><div class="mc-r"><Play /><button class="btn" on:click=move |_| d.go(INSIDE)>"Look inside"</button><button class="btn" on:click=move |_| d.go(FIND)>"Find mods"</button></div></div><OnePress /></div> })}
+            {move || d.pack().map(|p| view! { <div class="mc-bg">{face(&p)}</div><div class="mc-hero">{face(&p)}<div><h2>{p.name.clone()}</h2><p>{format!("{}{}. {} mods, {}.", played(&p), if p.last > 0 { format!(", last {}", ago(p.last)) } else { String::new() }, p.mods, p.kind())}</p><Gate /><div class="mc-r"><Play /><button class="btn" on:click=move |_| d.go(INSIDE)>"Look inside, Java and memory"</button><button class="btn" on:click=move |_| d.go(FIND)>"Find mods"</button></div><Shade /></div><OnePress /></div> })}
             <div class="mc-rail mc-list">{move || packs.get().into_iter().map(|p| { let (id, i2) = (p.id.clone(), p.id.clone()); view! { <button aria-label=p.name.clone() title=p.name.clone() aria-pressed=move || (sel.get() == id).to_string() on:click=move |_| pick(&i2)>{face(&p)}</button> } }).collect_view()}</div>
         </div></div> }.into_any()
     } else {
         view! { <div class="mc-b"><div class="mc-stage">{left}</div>
             <aside class="mc-p mc-paper">{move || d.pack().map(|p| view! {
                 <div class="mc-top">{face(&p)}<h3>{p.name.clone()}</h3></div>
-                <div class="mc-s"><dl><div><dt>"Played"</dt><dd>{played(&p)}</dd></div><div><dt>"Last played"</dt><dd>{if p.last > 0 { ago(p.last) } else { "Never".into() }}</dd></div><div><dt>"Minecraft"</dt><dd>{p.mc.clone()}</dd></div><div><dt>"Loader"</dt><dd>{if p.loader.is_empty() { "None".into() } else { format!("{} {}", p.loader, p.build) }}</dd></div><div><dt>"Mods"</dt><dd>{p.mods}</dd></div><div><dt>"Memory"</dt><dd>{format!("{} GB", p.mem)}</dd></div></dl>
-                    <Gate /><div class="mc-r"><button class="btn" on:click=move |_| d.go(INSIDE)>"Look inside"</button><button class="btn" on:click=move |_| d.go(FIND)>"Find mods"</button></div><OnePress /></div>
+                <div class="mc-s"><dl><div><dt>"Played"</dt><dd>{played(&p)}</dd></div><div><dt>"Last played"</dt><dd>{if p.last > 0 { ago(p.last) } else { "Never".into() }}</dd></div><div><dt>"Minecraft"</dt><dd>{p.mc.clone()}</dd></div><div><dt>"Loader"</dt><dd>{if p.loader.is_empty() { "None".into() } else { format!("{} {}", p.loader, p.build) }}</dd></div><div><dt>"Mods"</dt><dd>{p.mods}</dd></div><div><dt>"Memory"</dt><dd>{format!("{} GB", p.mem)}<button class="lk" on:click=move |_| d.go(INSIDE)>"Change"</button></dd></div></dl>
+                    <Gate /><div class="mc-r"><button class="btn" on:click=move |_| d.go(INSIDE)>"Look inside"</button><button class="btn" on:click=move |_| d.go(FIND)>"Find mods"</button></div><Shade /><OnePress /></div>
                 <div class="mc-ft"><Play /></div>
             })}</aside></div> }.into_any()
+    }
+}
+/// Shader packs for a pack that can use them, or else the mod that is missing for that.
+#[component]
+fn Shade(#[prop(optional)] find: bool) -> impl IntoView {
+    let (c, d) = (ctx(), desk());
+    let pack = Memo::new(move |_| d.pack().map(|p| (p.id.clone(), p.kind(), p.loader.is_empty(), p.ready, p.mods)).unwrap_or_default());
+    let got = Memo::new(move |_| d.mods.with(|l| shader_mod(l).cloned()));
+    // until its mods are read nobody knows
+    let known = Memo::new(move |_| d.mods.with(|l| !l.is_empty()) || pack.with(|p| p.4 == 0));
+    let online = Memo::new(move |_| c.snap.with(|s| s.settings.online));
+    Effect::new(move |_| {
+        let id = pack.with(|p| if p.2 { String::new() } else { p.0.clone() });
+        d.shade.track();
+        if id.is_empty() || !known.get() || got.with(|g| g.is_some()) || !online.get() || d.asked.with_value(|a| a.contains(&id)) {
+            return;
+        }
+        d.asked.update_value(|a| { a.insert(id.clone()); });
+        leptos::task::spawn_local(async move {
+            let r = api::call::<Option<Plan>>("craft_shader", json!({ "id": id })).await;
+            d.shade.update(|s| drop(s.insert(id, r)));
+        });
+    });
+    move || {
+        let (id, kind, bare, ready, _) = pack.get();
+        if id.is_empty() || (!bare && !known.get()) {
+            return ().into_any();
+        }
+        if bare {
+            return find.then(|| view! { <p>"This pack is plain Minecraft, so it can't use shaders."</p> }).into_any();
+        }
+        let busy = move || d.job.with(|j| j.is_some());
+        if let Some(m) = got.get() {
+            if m.on {
+                return (!find).then(|| view! { <div class="mc-r"><button class="btn" on:click=move |_| d.shaders()>"Get shader packs"</button></div> }).into_any();
+            }
+            let (at, file) = (m.at, m.file);
+            return view! { <div class="mc-say">{format!("Shaders need {}, which is switched off in this pack.", m.title)}<button class="lk" on:click=move |_| flip(c, d, json!({ "id": d.id(), "at": at, "file": file, "on": true }))>"Switch it on"</button></div> }.into_any();
+        }
+        match d.shade.with(|s| s.get(&id).cloned()) {
+            Some(Ok(Some(p))) => {
+                let (t, pid) = p.picked.first().map(|h| (h.title.clone(), h.pid.clone())).unwrap_or_default();
+                let with = p.along.iter().map(|a| a.0.title.clone()).collect::<Vec<_>>();
+                let with = if with.is_empty() { String::new() } else { format!(", together with {}", names(&with)) };
+                view! { <div class="mc-say">{format!("This pack can't use shaders yet. {t} adds that{with}. {} to download.", size(p.size))}{ready.then_some(" Someone else put this pack together, so a save point is made first.")}
+                    {p.warn.into_iter().map(|w| view! { <p>{w}</p> }).collect_view()}
+                    <div class="mc-r"><button class="btn" disabled=busy on:click=move |_| tell(c, d, "craft_install", json!({ "id": d.id(), "pids": [pid.clone()] }), move || { load(d); load_mods(d, d.id()) })>{format!("Add {t}")}</button></div></div> }.into_any()
+            }
+            Some(Ok(None)) => view! { <p>{format!("No shader mod is made for {kind}, so this pack can't use shaders.")}</p> }.into_any(),
+            Some(Err(e)) => view! { <div class="mc-say">{format!("Phoenix couldn't look for a shader mod. {e}")}<button class="lk" on:click=move |_| { d.asked.update_value(|a| { a.remove(&id); }); d.shade.update(|s| drop(s.remove(&id))) }>"Try again"</button></div> }.into_any(),
+            None if online.get() => view! { <p>"Looking which shader mod fits…"</p> }.into_any(),
+            None => find.then(|| view! { <p>"This pack has no mod for shaders."</p> }).into_any(),
+        }
     }
 }
 /// What has to be done before the first Play, or what the last one answered.
@@ -554,7 +624,7 @@ fn OnePress() -> impl IntoView {
 #[component]
 fn Play() -> impl IntoView {
     let (c, d) = (ctx(), desk());
-    let on = Memo::new(move |_| c.now.with(|n| n.as_ref().filter(|n| n.id == "minecraft:packs").map(|n| n.secs)));
+    let on = Memo::new(move |_| c.now.with(|n| n.as_ref().filter(|n| n.id == MINE).map(|n| n.secs)));
     let word = move || match c.look() { "tree" => "Activate", "quest" => "Continue", "atlas" => "Set sail", _ => "Play" };
     view! { <button class="act" class:run=move || on.get().is_some() disabled=move || d.job.with(|j| j.is_some()) || on.get().is_some() on:click=move |_| { load(d); tell(c, d, "craft_play", json!({ "id": d.id() }), move || load(d)) }>
         <span class="ico" inner_html=move || svg(if on.get().is_some() { "clock" } else { "play" })></span><span>{move || on.get().map(|s| format!("{} playing", hms(s))).unwrap_or(word().into())}</span></button> }
@@ -562,6 +632,8 @@ fn Play() -> impl IntoView {
 
 // ---- finding
 
+/// Minecraft in the library
+const MINE: &str = "minecraft:packs";
 const KINDS: [(&str, &str); 3] = [("mod", "Mods"), ("resourcepack", "Texture packs"), ("shader", "Shaders")];
 const SITES: [(&str, &str); 3] = [("", "Both sites"), ("mr", "Modrinth"), ("cf", "CurseForge")];
 const SORTS: [(&str, &str); 4] = [("relevance", "Best match"), ("downloads", "Most downloads"), ("updated", "Last updated"), ("newest", "Newest")];
@@ -680,7 +752,8 @@ fn add(_: Ctx, d: Desk, h: Hit) -> AnyView {
 #[component]
 fn Find() -> impl IntoView {
     let (c, d) = (ctx(), desk());
-    let kind = RwSignal::new("mod".to_string());
+    let kind = d.kind;
+    let can = Memo::new(move |_| d.mods.with(|l| shader_mod(l).is_some_and(|m| m.on)));
     let cat = RwSignal::new(Vec::<String>::new());
     let bare = move || d.pack().is_some_and(|p| p.loader.is_empty());
     let src = RwSignal::new(String::new());
@@ -705,6 +778,8 @@ fn Find() -> impl IntoView {
                 {curse.get().then(|| view! { <button class="lk" on:click=move |_| hand.set(false)>"Back to the search"</button> })} }.into_any()
         } else if bare() && kind.with(|k| k == "mod") {
             view! { <p>"This pack is plain Minecraft, so it can't use mods. Texture packs work."</p> }.into_any()
+        } else if kind.with(|k| k == "shader") && !can.get() {
+            view! { <Shade find=true /> }.into_any()
         } else {
             view! { {kind.with(|k| k == "mod").then(|| picks("Kind of mod", &CATS, cat, both))}
                 <Search kind=kind src=src cat=kinds(&CATS, cat, both) hint="Search" act=add />
@@ -813,27 +888,133 @@ fn Side() -> impl IntoView {
     let sure = RwSignal::new(0i64);
     let ram = move || d.data.with(|x| x.as_ref().map(|x| x.ram).unwrap_or(16));
     let pack = Memo::new(move |_| d.pack());
-    let tune = move |name: String, mem: u32| just(c, "craft_tune", json!({ "id": d.id(), "name": name, "mem": mem }));
+    let tune = move |p: Pack| just(c, "craft_tune", json!({ "id": p.id, "name": p.name, "mem": p.mem, "java": p.java, "args": p.args }));
+    let set = move |f: &dyn Fn(&mut Pack)| if let Some(mut p) = pack.get_untracked() { f(&mut p); tune(p) };
     let forget = move |bin: bool| ask::<()>(c, "craft_forget", json!({ "id": d.id(), "bin": bin }), move |_| { leave.set(false); d.go(PACKS); c.say(if bin { "The pack is in the Recycle Bin." } else { "The pack left Phoenix. Its folder is still there." }) });
     view! { <aside class="mc-p mc-paper"><div class="mc-s">
-        <h5 class="b">{move || pack.get().map(|p| p.name)}</h5><p>{move || pack.get().map(|p| format!("{}. Only mods made for this version fit.", p.kind()))}</p><Swap />
+        <h5 class="b">{move || pack.get().map(|p| p.name)}</h5><p>{move || pack.get().map(|p| format!("{}. Played: {}. Only mods made for this version fit.", p.kind(), played(&p)))}</p><Swap />
         {move || pack.get().filter(|p| p.ready).map(|_| view! { <div class="mc-say">"Someone else put this pack together and tested it as a whole. Updating single mods can break it."</div> })}
         {move || Some(d.told.get()).filter(|t| !t.0.is_empty()).map(|(t, bad)| view! { <div class="mc-say" class:bad=bad>{t}</div> })}
+        <h5>"Java and memory"</h5>
+        <div class="mc-mem"><span>"Memory"</span><div class="stp" role="group" aria-label="Memory"><button aria-label="Less memory" inner_html=svg("chevL") on:click=move |_| set(&|p| p.mem = p.mem.saturating_sub(1).max(2))></button><b aria-live="polite">{move || pack.get().map(|p| format!("{} GB of {}", p.mem, ram()))}</b><button aria-label="More memory" inner_html=svg("chevR") on:click=move |_| set(&|p| p.mem = (p.mem + 1).min(ram_most(untrack(ram))))></button></div></div>
+        <div class="mc-jv"><span>"Java"</span><JavaPick at=Signal::derive(move || pack.get().map(|p| p.java).unwrap_or_default()) auto="As in Settings" set=Callback::new(move |v: String| set(&|p| p.java = v.clone())) /></div>
+        <div class="mc-jv"><span>"Java options"</span><JavaWords at=Signal::derive(move || pack.get().map(|p| p.args).unwrap_or_default()) hint="As in Settings" set=Callback::new(move |v: String| set(&|p| p.args = v.clone())) /></div>
+        <p>"These count from the next start. "<button class="lk" on:click=move |_| c.open(Panel::Settings)>"Settings for all packs"</button></p>
         <h5>"Go back in time"</h5>
         {move || { let l = d.points.get(); if l.is_empty() { view! { <p>"Before every install, update and removal Phoenix makes a save point. They show up here."</p> }.into_any() } else {
             view! { <div class="mc-hist">{l.into_iter().map(|p| { let at = p.at; view! { <div><b>{p.why}</b><small>{format!("{}, {} mods", ago(at), p.mods)}</small>
                 {move || if sure.get() == at { view! { <span class="mc-r"><button class="btn" on:click=move |_| { sure.set(0); tell(c, d, "craft_back", json!({ "id": d.id(), "at": at }), move || load_mods(d, d.id())) }>"Yes, go back"</button><button class="lk" on:click=move |_| sure.set(0)>"Stay"</button></span> }.into_any() } else { view! { <button class="lk" disabled=move || d.job.with(|j| j.is_some()) on:click=move |_| sure.set(at)>"Go back to this"</button> }.into_any() }}</div> } }).collect_view()}</div>
                 <div class="mc-say">"Going back changes mods and settings. Your worlds stay as they are, and are copied first."</div> }.into_any() } }}
         <h5>"This pack"</h5>
-        <label class="mc-sel"><span>"Name"</span><input maxlength="60" spellcheck="false" prop:value=move || pack.get().map(|p| p.name).unwrap_or_default() on:change=move |e| if let Some(p) = pack.get_untracked() { tune(event_target_value(&e), p.mem) } /></label>
-        <div class="mc-mem"><span>"Memory"</span><div class="stp" role="group" aria-label="Memory"><button aria-label="Less memory" inner_html=svg("chevL") on:click=move |_| if let Some(p) = pack.get_untracked() { tune(p.name, p.mem.saturating_sub(1).max(2)) }></button><b aria-live="polite">{move || pack.get().map(|p| format!("{} GB of {}", p.mem, ram()))}</b><button aria-label="More memory" inner_html=svg("chevR") on:click=move |_| if let Some(p) = pack.get_untracked() { tune(p.name, (p.mem + 1).min(ram_most(untrack(ram)))) }></button></div></div>
+        <label class="mc-sel"><span>"Name"</span><input maxlength="60" spellcheck="false" prop:value=move || pack.get().map(|p| p.name).unwrap_or_default() on:change=move |e| { let v = event_target_value(&e); set(&|p| p.name = v.clone()) } /></label>
         <div class="mc-r"><button class="btn" on:click=move |_| just(c, "craft_folder", json!({ "id": d.id() }))>"Open its folder"</button>{move || (!leave.get()).then(|| view! { <button class="lk" on:click=move |_| leave.set(true)>"Remove this pack"</button> })}</div>
         {move || leave.get().then(|| view! { <div class="mc-say bad">"Remove it only from Phoenix, or put its folder in the Recycle Bin too? The folder holds its worlds."<div class="mc-r"><button class="btn" on:click=move |_| forget(false)>"Only from Phoenix"</button><button class="btn" on:click=move |_| forget(true)>"Recycle Bin, worlds too"</button><button class="lk" on:click=move |_| leave.set(false)>"Cancel"</button></div></div> })}
     </div></aside> }
 }
+/// Which Java to use: the fitting one, one that is on this PC, or a file. Empty stands for the first.
+#[component]
+fn JavaPick(at: Signal<String>, auto: &'static str, set: Callback<String>) -> impl IntoView {
+    let c = ctx();
+    let at = Memo::new(move |_| at.get());
+    let there = RwSignal::new(Vec::<(String, String)>::new());
+    ask::<Vec<(String, String)>>(c, "craft_javas", json!({}), move |l| { let _ = there.try_set(l); });
+    let all = move || {
+        let now = at.get();
+        let mut l = there.get();
+        if !now.is_empty() && !l.iter().any(|x| x.0 == now) {
+            l.push((now.clone(), now.clone()));
+        }
+        l.insert(0, (String::new(), auto.into()));
+        l.into_iter().map(|(p, n)| { let on = p == now; view! { <option value=p.clone() title=p selected=on>{n}</option> } }).collect_view()
+    };
+    let file = move |_| ask(c, "craft_java", json!({}), move |f: Option<String>| if let Some(f) = f { set.run(f) });
+    view! { <div class="gd-n"><select aria-label="Java" title=move || at.get() on:change=move |e| set.run(event_target_value(&e))>{all}</select>
+        <button class="btn" on:click=file>"Pick a file"</button></div> }
+}
+/// Java options as text. What Java wouldn't take isn't saved.
+#[component]
+fn JavaWords(at: Signal<String>, hint: &'static str, set: Callback<String>) -> impl IntoView {
+    let c = ctx();
+    let at = Memo::new(move |_| at.get());
+    view! { <div class="gd-n"><input maxlength="2000" spellcheck="false" autocomplete="off" aria-label="Java options" placeholder=hint prop:value=move || at.get() on:change=move |e| {
+        let v = event_target_value(&e).trim().to_string();
+        match bad_args(&v) { Some(t) => c.fail(&t), None => set.run(v) }
+    } /></div> }
+}
+/// Minecraft's part of the settings.
+#[component]
+pub fn Tuning() -> impl IntoView {
+    let c = ctx();
+    let s = Memo::new(move |_| c.snap.with(|s| s.settings.clone()));
+    let ram = move || c.snap.with(|s| s.pc.ram_gb);
+    let step = move |by: i32| { let most = ram_most(untrack(ram)) as i32; c.tune(|s| s.mc_mem = match s.mc_mem as i32 + by { 1 if by > 0 => 2, n if n < 2 => 0, n => n.min(most) as u32 }) };
+    view! {
+        <div class="row"><div><b>"Memory for new packs"</b><small>"How much RAM the game may use. Packs you already have keep their own, which you change in Look inside."</small></div>
+            <div class="stp" role="group" aria-label="Memory for new packs"><button aria-label="Less memory" inner_html=svg("chevL") on:click=move |_| step(-1)></button><b aria-live="polite">{move || match s.with(|s| s.mc_mem) { 0 => "Automatic".to_string(), n => format!("{n} GB of {}", ram()) }}</b><button aria-label="More memory" inner_html=svg("chevR") on:click=move |_| step(1)></button></div></div>
+        <div class="row col"><div><b>"Java"</b><small>"Automatic takes the one each version of the game was made for, and gets it when it's missing"</small></div>
+            <JavaPick at=Signal::derive(move || s.with(|s| s.mc_java.clone())) auto="Automatic" set=Callback::new(move |v: String| c.tune(|s| s.mc_java = v.clone())) /></div>
+        <div class="row col"><div><b>"Java options"</b><small>"For packs without their own. They come after Phoenix's, so yours win."</small></div>
+            <JavaWords at=Signal::derive(move || s.with(|s| s.mc_args.clone())) hint="Such as -Xms4G" set=Callback::new(move |v: String| c.tune(|s| s.mc_args = v.clone())) /></div>
+        {move || (c.panel.get() != Panel::Craft).then(|| view! { <div class="row"><div><b>"Your packs"</b><small>"Play them, add mods, or get new ones"</small></div><button class="btn" on:click=move |_| c.open(Panel::Craft)><span class="ico" inner_html=svg("mc")></span>"Open packs"</button></div> })}
+    }
+}
 /// Windows and the browser need some too.
 fn ram_most(ram: u32) -> u32 {
     ram.saturating_sub(4).clamp(2, 32)
+}
+
+// ---- what is in a finished pack
+
+/// How much is in it, what has to be downloaded by hand, and all of its mods.
+#[component]
+fn Contents(pid: String) -> impl IntoView {
+    let d = desk();
+    let got = RwSignal::new(None::<Result<Within, String>>);
+    let (q, all) = (RwSignal::new(String::new()), RwSignal::new(false));
+    // the page is made anew when another version is wanted
+    let (mc, loader) = d.want.get_untracked();
+    leptos::task::spawn_local(async move {
+        let r = api::call::<Within>("craft_within", json!({ "pid": pid, "mc": mc, "loader": loader })).await;
+        let _ = got.try_set(Some(r));
+    });
+    let line = move |h: Held| {
+        let what = [match h.at.as_str() { "resourcepacks" => "Texture pack", "shaderpacks" => "Shader", _ => "" }, if h.hand { "By hand, on CurseForge" } else { "" }, if h.off { "Switched off at first" } else { "" }].into_iter().filter(|x| !x.is_empty()).collect::<Vec<_>>().join(", ");
+        let sub = (!what.is_empty()).then(|| view! { <small>{what}</small> }).into_any();
+        if h.hit.pid.is_empty() {
+            let t = h.hit.title;
+            view! { <div class="mc-ln"><div class="mc-op">{icon("", &t)}<span><b>{t}</b>{sub}</span></div></div> }.into_any()
+        } else {
+            view! { <div class="mc-ln">{row(d, Which::Mod(h.hit.pid.clone()), &h.hit.icon, &h.hit.title, sub)}</div> }.into_any()
+        }
+    };
+    const FEW: usize = 10;
+    move || match got.get() {
+        None => view! { <h5>"What's inside"</h5><p>"Looking inside the pack…"</p> }.into_any(),
+        Some(Err(e)) => view! { <h5>"What's inside"</h5><div class="mc-say">{e}</div> }.into_any(),
+        Some(Ok(w)) => {
+            let (hand, gone) = (w.hand(), w.gone);
+            let facts = [("Mods", commas(w.count("mods") as u64)), ("Texture packs", commas(w.count("resourcepacks") as u64)), ("Shaders", commas(w.count("shaderpacks") as u64)), ("To download", size(w.size)), ("By hand", if hand == 0 { "None".into() } else { commas(hand as u64) })];
+            let mine: Vec<Held> = w.list.iter().filter(|h| h.hand).cloned().collect();
+            let list = StoredValue::new(w.list);
+            let n = list.with_value(|l| l.len());
+            let shown = Memo::new(move |_| {
+                let q = q.get().trim().to_lowercase();
+                list.with_value(|l| l.iter().filter(|h| q.is_empty() || h.hit.title.to_lowercase().contains(&q)).cloned().collect::<Vec<_>>())
+            });
+            view! {
+                <h5>"What's inside"</h5>
+                <dl class="f3">{facts.into_iter().filter(|(k, v)| v != "0" || *k == "Mods").map(|(k, v)| view! { <div><dt>{k}</dt><dd>{v}</dd></div> }).collect_view()}</dl>
+                {(gone > 0).then(|| view! { <div class="mc-say">{if gone == 1 { "CurseForge doesn't have one of its files any more, so the pack comes without it.".to_string() } else { format!("CurseForge doesn't have {gone} of its files any more, so the pack comes without them.") }}</div> })}
+                {(hand > 0).then(|| view! { <h5>{format!("By hand ({hand})")}</h5><p>"Their authors only allow downloads on CurseForge itself. When the rest is there, Phoenix opens each page. You press Download, and Phoenix puts the file in the pack."</p>{mine.into_iter().map(line).collect_view()} })}
+                <h5>{format!("Mod list ({n})")}</h5>
+                {(n > FEW).then(|| view! { <label class="qse"><span class="ico" inner_html=svg("find")></span><input type="search" placeholder="Search in this pack" aria-label="Search in this pack" spellcheck="false" on:input=move |e| q.set(event_target_value(&e)) /></label> })}
+                {move || { let l = shown.get(); let k = l.len(); let few = !all.get() && k > FEW;
+                    view! { {l.into_iter().take(if few { FEW } else { k }).map(line).collect_view()}
+                        {(k == 0).then(|| view! { <p>{if n == 0 { "This pack has no mods." } else { "Nothing in this pack is called that." }}</p> })}
+                        {(few || all.get() && k > FEW).then(|| view! { <button class="btn wide" on:click=move |_| all.update(|x| *x = !*x)>{if few { format!("Show all {k}") } else { "Show fewer".into() }}</button> })} } }}
+            }.into_any()
+        }
+    }
 }
 
 // ---- a page about one mod
@@ -851,7 +1032,7 @@ fn About(which: Memo<Option<Which>>) -> impl IntoView {
         let (mc, loader) = if matches!(w, Which::Ready(_)) { d.want.get() } else { Default::default() };
         leptos::task::spawn_local(async move {
             let r = match &w {
-                Which::Mod(p) => api::call::<About>("craft_about", json!({ "id": d.id(), "pid": p, "mc": "", "loader": "" })).await,
+                Which::Mod(p) => api::call::<About>("craft_about", json!({ "id": if d.view.get_untracked() == NEW { String::new() } else { d.id() }, "pid": p, "mc": "", "loader": "" })).await,
                 Which::Ready(p) => api::call("craft_about", json!({ "id": "", "pid": p, "mc": mc, "loader": loader })).await,
                 Which::File(at, f) => api::call("craft_about_file", json!({ "id": d.id(), "at": at, "file": f })).await,
             };
@@ -860,7 +1041,8 @@ fn About(which: Memo<Option<Which>>) -> impl IntoView {
             }
         })
     });
-    let mine = Memo::new(move |_| which.get().and_then(|w| d.mods.with(|l| l.iter().find(|m| match &w { Which::Mod(p) => m.is(p), Which::File(a, f) => m.at == *a && m.file == *f, _ => false }).cloned())));
+    // a mod opened from a finished pack's list has nothing to do with the player's own pack
+    let mine = Memo::new(move |_| which.get().filter(|_| d.view.get() != NEW).and_then(|w| d.mods.with(|l| l.iter().find(|m| match &w { Which::Mod(p) => m.is(p), Which::File(a, f) => m.at == *a && m.file == *f, _ => false }).cloned())));
     let web = move |u: String| just(c, "open_url", json!({ "url": u }));
     let drop_it = RwSignal::new(false);
     Effect::new(move |_| { which.track(); drop_it.set(false) });
@@ -873,6 +1055,7 @@ fn About(which: Memo<Option<Which>>) -> impl IntoView {
             view! { {m.new.clone().map(|n| view! { <button class="btn on" disabled=move || d.job.with(|j| j.is_some()) on:click=move |_| tell(c, d, "craft_update", json!({ "id": d.id(), "files": [m1.file] }), || {})>{format!("Update to {}", n.1)}</button> })}
                 <button class="lk" on:click=move |_| drop_it.update(|x| *x = !*x)>"Remove"</button><button class="sw" role="switch" aria-checked=on.to_string() aria-label=format!("{} on", m.title) on:click=move |_| flip(c, d, json!({ "id": d.id(), "at": m2.at, "file": m2.file, "on": !on }))><i></i></button> }.into_any()
         }
+        _ if d.view.get_untracked() == NEW => ().into_any(),
         _ if fits => add(c, d, h),
         _ => view! { <span class="mc-mut">"Nothing for this pack's version"</span> }.into_any(),
     };
@@ -924,6 +1107,7 @@ fn About(which: Memo<Option<Which>>) -> impl IntoView {
                         <p class="mc-wh">{a.hit.desc.clone()}</p>
                         {(!a.pics.is_empty()).then(|| view! { <div class="mc-pics">{a.pics.into_iter().map(|p| view! { <img alt="Picture from the mod's page" loading="lazy" draggable="false" src=p /> }).collect_view()}</div> })}
                         <h5>"At a glance"</h5><dl class="f3">{a.facts.into_iter().map(|(k, v)| view! { <div><dt>{k}</dt><dd>{v}</dd></div> }).collect_view()}</dl>
+                        {match which.get_untracked() { Some(Which::Ready(p)) => Some(view! { <Contents pid=p /> }), _ => None }}
                         {(!a.needs.is_empty()).then(|| view! { <h5>"Needs"</h5>{a.needs.into_iter().map(mini).collect_view()} })}
                         {move || Some(by()).filter(|l| !l.is_empty()).map(|l| view! { <h5>"Used in your pack by"</h5>{l.into_iter().map(|m| { let w = if m.pid.is_empty() { Which::File(m.at.clone(), m.file.clone()) } else { Which::Mod(m.pid.clone()) }; view! { <div class="mc-ln">{row(d, w, &m.icon, &m.title, ().into_any())}</div> } }).collect_view()} })}
                         {(!a.body.is_empty()).then(|| view! { <h5>"In the author's words"</h5><div class="mc-body">{body(a.body)}</div> })}

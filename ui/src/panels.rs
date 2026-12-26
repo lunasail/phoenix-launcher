@@ -171,7 +171,9 @@ const THEMES: [(&str, &str, &str, &str); 3] = [
     ("quest", "Quest Log", "Your backlog as an adventure", r##"<svg viewBox="0 0 160 84"><rect width="160" height="84" fill="#120d08"/><path d="M0 14h160" stroke="#f3d27a" stroke-opacity=".5"/><path d="M58 13h22" stroke="#f3d27a" stroke-width="3"/><g fill="#a89c86"><rect x="30" y="6" width="18" height="3"/><rect x="60" y="6" width="18" height="3" fill="#fff"/><rect x="90" y="6" width="18" height="3"/></g><g fill="none" stroke="#f3d27a" stroke-width="1.500"><path d="M12 24l4 4-4 4-4-4z" fill="#f3d27a"/><path d="M12 38l4 4-4 4-4-4zM12 52l4 4-4 4-4-4zM12 66l4 4-4 4-4-4z"/></g><g fill="#d6ccb8"><rect x="21" y="26" width="26" height="3"/><rect x="21" y="40" width="20" height="3"/><rect x="21" y="54" width="28" height="3"/><rect x="21" y="68" width="18" height="3"/></g><rect x="60" y="22" width="92" height="28" fill="#4a3218" stroke="#f3d27a"/><circle cx="72" cy="42" r="6" fill="#c8452e"/><g fill="#a89c86"><rect x="60" y="58" width="60" height="3"/><rect x="60" y="66" width="48" height="3"/></g><rect x="128" y="56" width="24" height="20" fill="none" stroke="#c17bff"/></svg>"##),
     ("focus", "Focus", "One game, nothing else", r##"<svg viewBox="0 0 160 84"><rect width="160" height="84" fill="#07080c"/><path d="M0 0h160v84H0z" fill="#2b4a7a"/><path d="M70 0c10 22 38 30 90 26v58H40c28-20 36-48 30-84z" fill="#d8784a"/><path d="M0 84V40c40 10 70 26 90 44z" fill="#0b1020"/><rect x="14" y="44" width="62" height="7" fill="#fff"/><rect x="14" y="55" width="40" height="7" fill="#fff"/><rect x="14" y="67" width="22" height="8" rx="4" fill="#fff"/><path d="M0 0h13a13 13 0 0 1-13 13zM160 0h-13a13 13 0 0 0 13 13zM160 84h-13a13 13 0 0 1 13-13z" fill="#0b0d12"/><path d="M44 80h72" stroke="#fff" stroke-opacity=".5" stroke-width="1.500"/><path d="M62 77v6" stroke="#fff" stroke-width="2"/></svg>"##),
 ];
-const TABS: [&str; 7] = ["Play clock", "Your games", "Tracker", "Look", "Mood", "Edge strip", "App"];
+const TABS: [&str; 8] = ["Play clock", "Your games", "Tracker", "Look", "Mood", "Edge strip", "Minecraft", "App"];
+/// Which of them is about Minecraft
+pub const CRAFT: usize = 6;
 // changing the theme rebuilds the settings, so they open where they were
 thread_local!(static TAB: std::cell::Cell<usize> = const { std::cell::Cell::new(0) });
 /// The settings open here next.
@@ -311,6 +313,7 @@ pub fn Settings_(#[prop(optional)] page: bool) -> impl IntoView {
                 <div class="row"><div><b>"Have a look"</b><small>"It hides by itself while a game or video fills the screen"</small></div><button class="btn" on:click=move |_| api::send("edge_peek", api::None_ {})>"Show it now"</button></div>
             })}
         }.into_any(),
+        CRAFT => view! { <crate::craft::Tuning /> }.into_any(),
         _ => view! {
             <crate::plus::Version />
             {sw("Update by itself", "New versions are fetched quietly and put in place while the window is closed and no game runs", |s| s.update, |s, v| s.update = v)}
@@ -331,7 +334,7 @@ pub fn Settings_(#[prop(optional)] page: bool) -> impl IntoView {
     }
     view! {
         <div class="box set" role="dialog" aria-label="Settings">
-            <header><h3>"Settings"</h3><button class="ib" aria-label="Close" on:click=move |_| c.panel.set(Panel::None) inner_html=svg("x")></button></header>
+            <header><h3>"Settings"</h3><button class="ib" aria-label="Close" on:click=move |_| c.open(Panel::None) inner_html=svg("x")></button></header>
             <Seg cls="tabs" label="Settings pages" items=TABS.iter().map(|t| t.to_string()).collect() at=Signal::derive(move || tab.get()) pick=Callback::new(move |i| tab.set(i)) />
             <div class="pg">{move || view! { <div class="cdi">{page()}</div> }}</div>
         </div>

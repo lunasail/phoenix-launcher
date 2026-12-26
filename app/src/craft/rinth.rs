@@ -241,6 +241,21 @@ pub fn fetch(url: &str, hosts: &[&str], sha: &str, size: u64, to: &Path, each: &
     let open = || ureq::get(url).header("User-Agent", AGENT).config().timeout_connect(Some(Duration::from_secs(20))).timeout_global(Some(Duration::from_secs(1200))).build().call().map_err(|_| "it couldn't be fetched.".to_string());
     save(&open, sha, size, to, each)
 }
+/// A piece of a file, from the first to the last byte.
+pub fn part(url: &str, from: u64, to: u64) -> Result<Vec<u8>, String> {
+    if !url.starts_with(CDN) {
+        return Err("That isn't on Modrinth.".into());
+    }
+    let r = ureq::get(url).header("User-Agent", AGENT).header("Accept-Encoding", "identity").header("Range", format!("bytes={from}-{to}")).config().timeout_global(Some(Duration::from_secs(45))).build().call().map_err(|_| "Modrinth can't be reached right now.")?;
+    piece(r, to - from + 1)
+}
+/// Only a real piece counts, never the whole file.
+pub fn piece(mut r: ureq::http::Response<ureq::Body>, size: u64) -> Result<Vec<u8>, String> {
+    if r.status().as_u16() != 206 {
+        return Err("This file can't be read in pieces.".into());
+    }
+    r.body_mut().with_config().limit(size + 1).read_to_vec().map_err(|_| "The download stopped halfway.".into())
+}
 /// Writes down what `open` gives, and checks it. The checksum may be a SHA-512 or a SHA-1.
 pub fn save(open: &dyn Fn() -> Result<ureq::http::Response<ureq::Body>, String>, sha: &str, size: u64, to: &Path, each: &dyn Fn(u64) -> bool) -> Result<(), String> {
     let name = to.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
