@@ -1264,7 +1264,7 @@ fn New(which: Memo<Option<Which>>) -> impl IntoView {
             }).collect_view() }}
             <Choose label="Another version" wall=true flow=true items=versions at=other pick=Callback::new(move |v: String| { pick.set((v.clone(), String::new())); other.set(v) }) /> }.into_any()
     };
-    view! { <div class="mc-b"><div class="mc-p"><div class="mc-in" class:gone=move || which.with(|w| w.is_some())><div class="mc-s mc-list">
+    view! { <div class="mc-b mc-new"><div class="mc-p"><div class="mc-in" class:gone=move || which.with(|w| w.is_some())><div class="mc-s mc-list">
         <div class="mc-ways">{[("An empty pack", "You choose every mod"), ("A ready pack", "Put together by others"), ("A pack file", "From Modrinth or CurseForge, on this PC")].into_iter().enumerate().map(|(i, (a, b))| view! { <button aria-pressed=move || (way.get() == i).to_string() on:click=move |_| if i == 2 { made(c, d, "craft_file", json!({})) } else { way.set(i) }><b>{a}</b><small>{b}</small></button> }).collect_view()}</div>{left}</div></div><About which=which /></div>
         <aside class="mc-p mc-paper">{move || if way.get() == 1 { view! { <div class="mc-s"><h5 class="b">"Ready packs"</h5><p>"Phoenix gets every file of the pack, checks it, and puts it in a folder of its own. Large packs take a while."</p><Home /></div> }.into_any() } else { view! {
             <div class="mc-s"><h5 class="b">"Your new pack"</h5><label class="mc-sel"><span>"Name"</span><input maxlength="60" spellcheck="false" placeholder="New pack" on:input=move |e| name.set(event_target_value(&e)) /></label>

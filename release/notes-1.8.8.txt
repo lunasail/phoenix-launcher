@@ -1,0 +1,1 @@
+New pack is easier to read: larger text, and shorter, thicker bars in the middle of the window
