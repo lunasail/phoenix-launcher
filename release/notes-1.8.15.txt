@@ -1,0 +1,4 @@
+Every Minecraft pack has an Uninstall button, on the Packs page and in Inside a pack
+Before a pack goes, you see its size, its folder and which worlds would go with it
+Uninstalled packs go to the Recycle Bin, so you can put them back
+Skill Tree: the words in buttons, tabs and boxes sit in the middle again

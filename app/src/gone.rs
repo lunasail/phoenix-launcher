@@ -169,11 +169,15 @@ fn gb(n: u64) -> String {
 fn fits(size: u64, room: Option<(u64, u64)>) -> Result<(), String> {
     let by_hand = "Open its folder to remove it yourself.";
     match room {
-        None => Err(format!("The Recycle Bin isn't used on this drive, so the game would be gone for good. {by_hand}")),
-        Some((max, _)) if size >= max => Err(format!("The game is {}, and the Recycle Bin of this drive only takes {}. {by_hand}", gb(size), gb(max))),
-        Some((max, used)) if size + used >= max => Err(format!("The Recycle Bin of this drive has {} left, and the game is {}. Empty it first, or open the game's folder to remove it yourself.", gb(max - used.min(max)), gb(size))),
+        None => Err(format!("The Recycle Bin isn't used on this drive, so this would be gone for good. {by_hand}")),
+        Some((max, _)) if size >= max => Err(format!("This is {}, and the Recycle Bin of this drive only takes {}. {by_hand}", gb(size), gb(max))),
+        Some((max, used)) if size + used >= max => Err(format!("The Recycle Bin of this drive has {} left, and this is {}. Empty it first, or open its folder to remove it yourself.", gb(max - used.min(max)), gb(size))),
         _ => Ok(()),
     }
+}
+/// Whether a folder of this size fits in the Recycle Bin of its drive.
+pub fn room(dir: &str, size: u64) -> Result<(), String> {
+    fits(size, bin(&dir.chars().take(3).collect::<String>()))
 }
 /// Moves a folder to the Recycle Bin. Windows asks by itself should it ever have to delete instead.
 pub fn to_bin(dir: &Path) -> Result<(), String> {
@@ -307,8 +311,7 @@ pub fn leave_plan(st: State<Store>, id: String) -> Result<Leave, String> {
             out.dir = d.to_string_lossy().into_owned();
             out.size = scan::weigh(d);
             (out.say, out.act) = ("This game has no uninstaller, so this whole folder goes to the Recycle Bin. You can put it back from there. The space is free once you empty the bin.".into(), "Move to Recycle Bin".into());
-            let drive: String = out.dir.chars().take(3).collect();
-            if let Err(e) = fits(out.size, bin(&drive)) {
+            if let Err(e) = room(&out.dir, out.size) {
                 (out.ok, out.say) = (false, e);
             }
         }
@@ -346,7 +349,7 @@ pub fn leave(app: AppHandle, st: State<Store>, id: String, dir: String) -> Resul
         Way::Setup(e, a) => pc::open(&e, &a, "")?,
         Way::Xbox(n) => remove_package(&n)?,
         Way::Bin(d) => {
-            fits(scan::weigh(&d), bin(&dir.chars().take(3).collect::<String>()))?;
+            room(&dir, scan::weigh(&d))?;
             to_bin(&d)?
         }
         Way::No(t) => return Err(t),

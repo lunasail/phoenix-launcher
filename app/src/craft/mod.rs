@@ -18,6 +18,7 @@ use files::{folder_name, free, plain, prints, text, write};
 use rinth::Ver;
 use serde::{Deserialize, Serialize};
 use shared::craft::*;
+use shared::Leave;
 use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -940,6 +941,43 @@ pub fn craft_java() -> Result<Option<String>, String> {
 pub fn craft_folder(shop: State<Shop>, id: String) -> Result<(), String> {
     crate::pc::open(&shop.pack(&id)?.dir, "", "")
 }
+/// What uninstalling a pack would do. Looks only.
+fn leaving(p: &Pack, room: impl Fn(&str, u64) -> Result<(), String>) -> Leave {
+    let dir = Path::new(&p.dir);
+    let mut out = Leave { dir: p.dir.clone(), ok: true, act: "Uninstall".into(), ..Default::default() };
+    if !dir.exists() {
+        (out.say, out.act) = ("Its folder is already gone, so it only leaves the list.".into(), "Take it off the list".into());
+        return out;
+    }
+    if let Err(e) = not_running(p) {
+        (out.ok, out.say) = (false, e);
+        return out;
+    }
+    out.size = crate::scan::weigh(dir);
+    out.say = "Its whole folder goes to the Recycle Bin. You can put it back from there, and the space is free once you empty the bin.".into();
+    let no = if !inner(p).join("pack.json").is_file() {
+        // only a folder Phoenix made itself
+        Some("Phoenix didn't make this folder, so it won't remove it.".into())
+    } else {
+        room(&p.dir, out.size).err()
+    };
+    if let Some(e) = no {
+        (out.ok, out.say) = (false, e);
+        return out;
+    }
+    let mut worlds: Vec<String> = fs::read_dir(dir.join("saves")).into_iter().flatten().flatten().filter(|f| f.path().join("level.dat").is_file()).map(|f| f.file_name().to_string_lossy().into_owned()).collect();
+    worlds.sort();
+    match worlds.len() {
+        0 => {}
+        1 => out.warn.push(format!("Your world {} goes with it.", worlds[0])),
+        n => out.warn.push(format!("Your {n} worlds go with it: {}{}.", worlds[..n.min(3)].join(", "), if n > 3 { format!(" and {} more", n - 3) } else { String::new() })),
+    }
+    out
+}
+#[tauri::command(async)]
+pub fn craft_leaving(shop: State<Shop>, id: String) -> Result<Leave, String> {
+    Ok(leaving(&shop.pack(&id)?, crate::gone::room))
+}
 /// Takes a pack out of Phoenix. With `bin` its folder goes to the Recycle Bin, worlds and all.
 #[tauri::command(async)]
 pub fn craft_forget(app: AppHandle, shop: State<Shop>, id: String, bin: bool) -> Result<(), String> {
@@ -947,9 +985,9 @@ pub fn craft_forget(app: AppHandle, shop: State<Shop>, id: String, bin: bool) ->
     let p = lock(&shop.keep).packs.iter().find(|p| p.id == id).cloned().ok_or("That pack isn't in Phoenix any more.")?;
     not_running(&p)?;
     if bin && Path::new(&p.dir).exists() {
-        // only a folder Phoenix made itself
-        if !inner(&p).join("pack.json").is_file() {
-            return Err("Phoenix didn't make this folder, so it won't remove it.".into());
+        let l = leaving(&p, crate::gone::room);
+        if !l.ok {
+            return Err(l.say);
         }
         crate::gone::to_bin(Path::new(&p.dir))?;
     }
@@ -1291,6 +1329,27 @@ mod tests {
         assert_eq!(w.list.iter().map(|h| h.hit.title.as_str()).collect::<Vec<_>>(), ["h", "off", "Own-1", "Zed", "t", "s"]);
         assert!(w.list[0].hand && w.list[1].off && w.list[3].hit.desc.is_empty());
         assert_eq!((ahead(300, 0), ahead(300, 4)), ("300 files, none by hand".into(), "300 files, 4 of them by hand afterwards".into()));
+    }
+    #[test]
+    fn tells_what_uninstalling_a_pack_does() {
+        let p = pack("leaving");
+        let d = Path::new(&p.dir).to_path_buf();
+        let yes = |_: &str, _| Ok(());
+        // not made by Phoenix
+        assert!(!leaving(&p, yes).ok);
+        write(&d.join(".phoenix\\pack.json"), b"{}").unwrap();
+        fs::create_dir_all(d.join("saves\\Empty")).unwrap();
+        assert!(leaving(&p, yes).ok && leaving(&p, yes).warn.is_empty());
+        for w in ["A", "B", "C", "D"] {
+            write(&d.join("saves").join(w).join("level.dat"), b"x").unwrap();
+        }
+        let l = leaving(&p, yes);
+        assert_eq!((l.size, l.warn[0].as_str()), (6, "Your 4 worlds go with it: A, B, C and 1 more."));
+        let l = leaving(&p, |_, _| Err("full".into()));
+        assert_eq!((l.ok, l.say.as_str()), (false, "full"));
+        fs::remove_dir_all(&d).unwrap();
+        // already gone by hand, it can still leave the list
+        assert!(leaving(&p, |_, _| Err("full".into())).ok);
     }
     #[test]
     fn a_new_file_takes_the_place_of_the_old_one() {

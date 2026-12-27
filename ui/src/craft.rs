@@ -6,6 +6,7 @@ use leptos::prelude::*;
 use serde::de::DeserializeOwned;
 use serde_json::{json, Value};
 use shared::craft::*;
+use shared::Leave;
 use std::collections::{HashMap, HashSet};
 use std::time::Duration;
 use wasm_bindgen::JsCast;
@@ -53,10 +54,12 @@ pub struct Desk {
     /// What packs without shaders would need for them, by pack, and which were asked about
     shade: RwSignal<HashMap<String, Result<Option<Plan>, String>>>,
     asked: StoredValue<HashSet<String>>,
+    /// The pack that may be uninstalled, and what that would do once Phoenix has looked
+    off: RwSignal<Option<(String, Option<Leave>)>>,
 }
 impl Desk {
     pub fn new() -> Desk {
-        Desk { data: RwSignal::new(None), view: RwSignal::new(PACKS), at: RwSignal::new(String::new()), mods: RwSignal::new(vec![]), points: RwSignal::new(vec![]), trail: RwSignal::new(vec![]), bag: RwSignal::new(vec![]), plan: RwSignal::new(None), job: RwSignal::new(None), told: RwSignal::new(Default::default()), looking: RwSignal::new(false), looked: StoredValue::new(Default::default()), turn: StoredValue::new(0), scroll: StoredValue::new(0), want: RwSignal::new(Default::default()), big: RwSignal::new(None), kind: RwSignal::new("mod".into()), shade: RwSignal::new(Default::default()), asked: StoredValue::new(Default::default()) }
+        Desk { data: RwSignal::new(None), view: RwSignal::new(PACKS), at: RwSignal::new(String::new()), mods: RwSignal::new(vec![]), points: RwSignal::new(vec![]), trail: RwSignal::new(vec![]), bag: RwSignal::new(vec![]), plan: RwSignal::new(None), job: RwSignal::new(None), told: RwSignal::new(Default::default()), looking: RwSignal::new(false), looked: StoredValue::new(Default::default()), turn: StoredValue::new(0), scroll: StoredValue::new(0), want: RwSignal::new(Default::default()), big: RwSignal::new(None), kind: RwSignal::new("mod".into()), shade: RwSignal::new(Default::default()), asked: StoredValue::new(Default::default()), off: RwSignal::new(None) }
     }
     fn pack(&self) -> Option<Pack> {
         let at = self.at.get();
@@ -68,6 +71,7 @@ impl Desk {
     fn go(&self, v: usize) {
         self.trail.set(vec![]);
         self.told.set(Default::default());
+        self.off.set(None);
         if v != FIND {
             self.kind.set("mod".into());
         }
@@ -496,7 +500,7 @@ fn Packs() -> impl IntoView {
     let packs = Memo::new(move |_| d.data.with(|x| x.as_ref().map(|x| x.packs.clone()).unwrap_or_default()));
     let look = Memo::new(move |_| c.look());
     let sel = Memo::new(move |_| d.pack().map(|p| p.id).unwrap_or_default());
-    let pick = move |id: &str| { d.told.set(Default::default()); d.at.set(id.to_string()) };
+    let pick = move |id: &str| { d.told.set(Default::default()); d.off.set(None); d.at.set(id.to_string()) };
     let total = move || packs.with(|l| hours(l.iter().map(|p| p.secs()).sum::<u64>() / 60));
     let left = move || {
         let l = packs.get();
@@ -532,7 +536,7 @@ fn Packs() -> impl IntoView {
     };
     move || if look.get() == "focus" {
         view! { <div class="mc-b one"><div class="mc-fo">
-            {move || d.pack().map(|p| view! { <div class="mc-bg">{face(&p)}</div><div class="mc-hero">{face(&p)}<div><h2>{p.name.clone()}</h2><p>{format!("{}{}. {} mods, {}.", played(&p), if p.last > 0 { format!(", last {}", ago(p.last)) } else { String::new() }, p.mods, p.kind())}</p><Gate /><div class="mc-r"><Play /><button class="btn" on:click=move |_| d.go(INSIDE)>"Look inside, Java and memory"</button><button class="btn" on:click=move |_| d.go(FIND)>"Find mods"</button></div><Shade /></div><OnePress /></div> })}
+            {move || d.pack().map(|p| view! { <div class="mc-bg">{face(&p)}</div><div class="mc-hero">{face(&p)}<div><h2>{p.name.clone()}</h2><p>{format!("{}{}. {} mods, {}.", played(&p), if p.last > 0 { format!(", last {}", ago(p.last)) } else { String::new() }, p.mods, p.kind())}</p><Gate /><div class="mc-r"><Play /><button class="btn" on:click=move |_| d.go(INSIDE)>"Look inside, Java and memory"</button><button class="btn" on:click=move |_| d.go(FIND)>"Find mods"</button><Off /></div><Bye />{move || d.off.with(|o| o.is_none()).then(|| view! { <Shade /> })}</div><OnePress /></div> })}
             <div class="mc-rail mc-list">{move || packs.get().into_iter().map(|p| { let (id, i2) = (p.id.clone(), p.id.clone()); view! { <button aria-label=p.name.clone() title=p.name.clone() aria-pressed=move || (sel.get() == id).to_string() on:click=move |_| pick(&i2)>{face(&p)}</button> } }).collect_view()}</div>
         </div></div> }.into_any()
     } else {
@@ -540,7 +544,7 @@ fn Packs() -> impl IntoView {
             <aside class="mc-p mc-paper">{move || d.pack().map(|p| view! {
                 <div class="mc-top">{face(&p)}<h3>{p.name.clone()}</h3></div>
                 <div class="mc-s"><dl><div><dt>"Played"</dt><dd>{played(&p)}</dd></div><div><dt>"Last played"</dt><dd>{if p.last > 0 { ago(p.last) } else { "Never".into() }}</dd></div><div><dt>"Minecraft"</dt><dd>{p.mc.clone()}</dd></div><div><dt>"Loader"</dt><dd>{if p.loader.is_empty() { "None".into() } else { format!("{} {}", p.loader, p.build) }}</dd></div><div><dt>"Mods"</dt><dd>{p.mods}</dd></div><div><dt>"Memory"</dt><dd>{format!("{} GB", p.mem)}<button class="lk" on:click=move |_| d.go(INSIDE)>"Change"</button></dd></div></dl>
-                    <Gate /><div class="mc-r"><button class="btn" on:click=move |_| d.go(INSIDE)>"Look inside"</button><button class="btn" on:click=move |_| d.go(FIND)>"Find mods"</button></div><Shade /><OnePress /></div>
+                    <Gate /><div class="mc-r"><button class="btn" on:click=move |_| d.go(INSIDE)>"Look inside"</button><button class="btn" on:click=move |_| d.go(FIND)>"Find mods"</button><Off /></div><Bye />{move || d.off.with(|o| o.is_none()).then(|| view! { <Shade /> })}<OnePress /></div>
                 <div class="mc-ft"><Play /></div>
             })}</aside></div> }.into_any()
     }
@@ -652,6 +656,71 @@ fn OnePress() -> impl IntoView {
             _ => view! { <p>"Sign in once, and Play starts the game right away. You type your password only on Microsoft's own page. Phoenix never sees it."</p><button class="btn" disabled=move || busy.get() on:click=sign>{move || if busy.get() { "One moment…" } else { "Sign in with Microsoft" }}</button> }.into_any(),
         };
         view! { <section class="mc-op1"><h5>"One-press Play"</h5>{inner}</section> }.into_any()
+    }
+}
+/// Starts the question whether a pack should go.
+#[component]
+fn Off() -> impl IntoView {
+    let (c, d) = (ctx(), desk());
+    let look = move |_| {
+        let id = d.id();
+        if d.off.with_untracked(|o| o.as_ref().is_some_and(|o| o.0 == id)) {
+            return d.off.set(None);
+        }
+        d.off.set(Some((id.clone(), None)));
+        leptos::task::spawn_local(async move {
+            let r = api::call::<Leave>("craft_leaving", json!({ "id": id })).await;
+            // closed, or about another pack by now
+            if !d.off.with_untracked(|o| o.as_ref().is_some_and(|o| o.0 == id)) {
+                return;
+            }
+            match r {
+                Ok(l) => d.off.set(Some((id, Some(l)))),
+                Err(e) => { d.off.set(None); c.fail(&e) }
+            }
+        })
+    };
+    view! { <button class="btn mc-off" aria-expanded=move || d.off.with(|o| o.is_some()).to_string() disabled=move || d.job.with(|j| j.is_some()) on:click=look><span class="ico" inner_html=svg("bin")></span>"Uninstall"</button> }
+}
+/// The question itself, with everything that would go.
+#[component]
+fn Bye() -> impl IntoView {
+    let (c, d) = (ctx(), desk());
+    let busy = RwSignal::new(false);
+    let at: NodeRef<leptos::html::Div> = NodeRef::new();
+    Effect::new(move |_| if let (true, Some(e)) = (d.off.with(|o| o.is_some()), at.get()) { e.scroll_into_view_with_bool(false) });
+    let go = move |id: String, name: String, bin: bool| {
+        busy.set(true);
+        leptos::task::spawn_local(async move {
+            let r = api::call::<()>("craft_forget", json!({ "id": id, "bin": bin })).await;
+            busy.try_set(false);
+            match r {
+                Ok(()) => {
+                    d.go(PACKS);
+                    load(d);
+                    c.say(&if bin { format!("{name} is uninstalled") } else { format!("{name} is off the list. Its files are still there") })
+                }
+                Err(e) => c.fail(&e),
+            }
+        })
+    };
+    move || {
+        let (id, l) = d.off.get()?;
+        let name = d.data.with(|x| x.as_ref().and_then(|x| x.packs.iter().find(|p| p.id == id).map(|p| p.name.clone())))?;
+        let Some(l) = l else { return Some(view! { <div class="lvg" node_ref=at role="status"><p>"Looking at what goes with it…"</p></div> }.into_any()) };
+        let (i1, i2, i3, n1, n2) = (id.clone(), id.clone(), id, name.clone(), name.clone());
+        let there = l.size > 0;
+        Some(view! { <div class="lvg" node_ref=at role="group" aria-label="Uninstall">
+            <p><b>{if l.ok { format!("Uninstall {name}?") } else { format!("Phoenix can't uninstall {name}") }}</b></p>
+            <p>{l.say}</p>
+            {l.warn.into_iter().map(|w| view! { <p class="lvw">{w}</p> }).collect_view()}
+            <p class="lvd"><code>{l.dir}</code>{there.then(|| view! { <span>{size(l.size)}</span> })}</p>
+            <div class="acts2">
+                {l.ok.then(|| view! { <button class="btn red" disabled=move || busy.get() on:click=move |_| go(i1.clone(), n1.clone(), true)>{move || if busy.get() { "Uninstalling…".to_string() } else { l.act.clone() }}</button> })}
+                <button class="btn" disabled=move || busy.get() on:click=move |_| d.off.set(None)>{if l.ok { "Keep it" } else { "OK" }}</button>
+                {there.then(|| view! { <button class="lk" on:click=move |_| just(c, "craft_folder", json!({ "id": i3 }))>"Open its folder"</button><button class="lk" disabled=move || busy.get() on:click=move |_| go(i2.clone(), n2.clone(), false)>"Only take it off the list"</button> })}
+            </div>
+        </div> }.into_any())
     }
 }
 #[component]
@@ -957,13 +1026,11 @@ fn Inside() -> impl IntoView {
 #[component]
 fn Side() -> impl IntoView {
     let (c, d) = (ctx(), desk());
-    let leave = RwSignal::new(false);
     let sure = RwSignal::new(0i64);
     let ram = move || d.data.with(|x| x.as_ref().map(|x| x.ram).unwrap_or(16));
     let pack = Memo::new(move |_| d.pack());
     let tune = move |p: Pack| just(c, "craft_tune", json!({ "id": p.id, "name": p.name, "mem": p.mem, "java": p.java, "args": p.args }));
     let set = move |f: &dyn Fn(&mut Pack)| if let Some(mut p) = pack.get_untracked() { f(&mut p); tune(p) };
-    let forget = move |bin: bool| ask::<()>(c, "craft_forget", json!({ "id": d.id(), "bin": bin }), move |_| { leave.set(false); d.go(PACKS); c.say(if bin { "The pack is in the Recycle Bin." } else { "The pack left Phoenix. Its folder is still there." }) });
     view! { <aside class="mc-p mc-paper"><div class="mc-s">
         <h5 class="b">{move || pack.get().map(|p| p.name)}</h5><p>{move || pack.get().map(|p| format!("{}. Played: {}. Only mods made for this version fit.", p.kind(), played(&p)))}</p><Swap />
         {move || pack.get().filter(|p| p.ready).map(|_| view! { <div class="mc-say">"Someone else put this pack together and tested it as a whole. Updating single mods can break it."</div> })}
@@ -980,8 +1047,7 @@ fn Side() -> impl IntoView {
                 <div class="mc-say">"Going back changes mods and settings. Your worlds stay as they are, and are copied first."</div> }.into_any() } }}
         <h5>"This pack"</h5>
         <label class="mc-sel"><span>"Name"</span><input maxlength="60" spellcheck="false" prop:value=move || pack.get().map(|p| p.name).unwrap_or_default() on:change=move |e| { let v = event_target_value(&e); set(&|p| p.name = v.clone()) } /></label>
-        <div class="mc-r"><button class="btn" on:click=move |_| just(c, "craft_folder", json!({ "id": d.id() }))>"Open its folder"</button>{move || (!leave.get()).then(|| view! { <button class="lk" on:click=move |_| leave.set(true)>"Remove this pack"</button> })}</div>
-        {move || leave.get().then(|| view! { <div class="mc-say bad">"Remove it only from Phoenix, or put its folder in the Recycle Bin too? The folder holds its worlds."<div class="mc-r"><button class="btn" on:click=move |_| forget(false)>"Only from Phoenix"</button><button class="btn" on:click=move |_| forget(true)>"Recycle Bin, worlds too"</button><button class="lk" on:click=move |_| leave.set(false)>"Cancel"</button></div></div> })}
+        <div class="mc-r"><button class="btn" on:click=move |_| just(c, "craft_folder", json!({ "id": d.id() }))>"Open its folder"</button><Off /></div><Bye />
     </div></aside> }
 }
 /// Which Java to use: the fitting one, one that is on this PC, or a file. Empty stands for the first.
