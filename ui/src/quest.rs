@@ -535,7 +535,7 @@ fn sheet(t: usize, g: Memo<Game>, det: RwSignal<Option<Details>>, ext: RwSignal<
             let own = !matches!(gg.src.as_str(), "Steam" | "Tracker");
             view! {
                 <h5>"Your record"</h5>
-                {move || g.with(|g| { let l = [("Where", place(g)), ("Time on it", hours(g.minutes())), ("Last played", ago(g.last)), ("Times finished", if g.times > 0 { g.times.to_string() } else { String::new() }), ("Started", day(&g.started).map(|d| full_date(d * 86400 + 43200)).unwrap_or_default()), ("Finished", day(&g.finished).map(|d| full_date(d * 86400 + 43200)).unwrap_or_default()), ("On your disk", size(if g.installed { g.disk } else { 0 })), ("Folder", g.dir.clone())];
+                {move || g.with(|g| { let l = [("Where", place(g)), ("Time on it", hours(g.minutes())), ("Last played", ago(g.last)), ("Times finished", if g.times > 0 { g.times.to_string() } else { String::new() }), ("Started", day_text(&g.started)), ("Finished", day_text(&g.finished)), ("On your disk", size(if g.installed { g.disk } else { 0 })), ("Folder", g.dir.clone())];
                     view! { <dl class="qdl">{l.into_iter().filter(|x| !x.1.is_empty()).map(|(k, v)| view! { <div><dt>{k}</dt><dd>{v}</dd></div> }).collect_view()}</dl> } })}
                 <Mine g=g />
                 <h5>"This quest"</h5>

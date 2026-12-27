@@ -709,7 +709,7 @@ fn leaf(t: usize, g: Memo<Game>, det: RwSignal<Option<Details>>, ext: RwSignal<O
                 {if l.is_empty() { view! { <p class="ds">"Nothing logged yet. The clock starts by itself when you play."</p> }.into_any() } else {
                     view! { <div class="voy">{l.into_iter().take(14).map(|s| { let w = 10.0 + s.secs as f64 / top * 186.0; view! { <div><span>{date(s.start)}</span><svg viewBox="0 0 200 30" preserveAspectRatio="none" aria-hidden="true"><path d=format!("M2 24Q{:.0} -14 {w:.0} 24", w / 2.0) /></svg><b>{if s.secs < 60 { "<1 min".into() } else { hours(s.secs / 60) }}</b></div> } }).collect_view()}</div><p class="ds">"Time when you were away never counts."</p> }.into_any()
                 }}
-                {list(vec![("Total", hours(gg.minutes())), ("Last landed", ago(gg.last)), ("Started", day(&gg.started).map(|d| full_date(d * 86400 + 43200)).unwrap_or_default()), ("Conquered", day(&gg.finished).map(|d| full_date(d * 86400 + 43200)).unwrap_or_default())])}
+                {list(vec![("Total", hours(gg.minutes())), ("Last landed", ago(gg.last)), ("Started", day_text(&gg.started)), ("Conquered", day_text(&gg.finished))])}
                 <crate::plus::Perf g=g title="How she sailed" />
                 <Trophies g=g title="Deeds ashore" />
             }.into_any()

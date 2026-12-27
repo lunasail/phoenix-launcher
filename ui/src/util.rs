@@ -182,6 +182,10 @@ pub fn date(t: i64) -> String {
         format!("{m} {}, {}", d.get_date(), d.get_full_year())
     }
 }
+/// A date such as 2026-12-22 in words. A year alone stays a year.
+pub fn day_text(d: &str) -> String {
+    if d.len() == 4 { d.into() } else { shared::day(d).map(|d| full_date(d * 86400 + 43200)).unwrap_or_default() }
+}
 pub fn full_date(t: i64) -> String {
     let d = date(t);
     if d.contains(", ") {

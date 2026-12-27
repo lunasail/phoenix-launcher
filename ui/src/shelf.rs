@@ -50,8 +50,9 @@ fn stamp(g: &Game, when: &str) -> String {
         (h / 5 % 17) as i32 - 8, frame(h % 5, 76.0), frame(h % 5, 69.0), glyph(g.genre(), 1.15, &ink, 2.1), if h % 5 == 1 { 46 } else { 54 }, esc(when)
     )
 }
-fn when(g: &Game) -> Option<i64> {
-    day(&g.finished)
+/// The newest first. A year alone comes after the exact days of that year, and no date at all last.
+fn newest(a: &Game, b: &Game) -> std::cmp::Ordering {
+    b.finished.cmp(&a.finished).then(a.title.cmp(&b.title))
 }
 
 #[component]
@@ -60,10 +61,10 @@ pub fn Passport() -> impl IntoView {
     // each year with its games, the newest first
     let years = Memo::new(move |_| c.snap.with(|s| {
         let mut l: Vec<&Game> = s.games.iter().filter(|g| finished(g)).collect();
-        l.sort_by(|a, b| when(b).cmp(&when(a)).then(a.title.cmp(&b.title)));
+        l.sort_by(|a, b| newest(a, b));
         let mut v: Vec<(String, Vec<Game>)> = vec![];
         for g in l {
-            let y = when(g).map(|d| ymd(d).0.to_string()).unwrap_or("Date not known".into());
+            let y = g.finished.get(..4).unwrap_or("Date not known").to_string();
             match v.last_mut() {
                 Some(x) if x.0 == y => x.1.push(g.clone()),
                 _ => v.push((y, vec![g.clone()])),
@@ -85,8 +86,8 @@ pub fn Passport() -> impl IntoView {
             <header class="ps-h"><div class="ps-c" inner_html=crate::LOGO></div><div><h4>"Passport"</h4><p>{format!("{} from {}{}, {} in all", if n == 1 { "1 stamp".into() } else { format!("{n} stamps") }, if k == 1 { "1 genre".into() } else { format!("{k} genres") }, match gold { 0 => String::new(), 1 => ", 1 with a gold star".into(), g => format!(", {g} with a gold star") }, hours(h))}</p></div></header>
             {v.into_iter().map(|(y, l)| view! {
                 <section><h5>{y}<span>{l.len()}</span></h5><div class="ps-g">{l.into_iter().enumerate().map(|(i, g)| {
-                    let d = when(&g).map(|d| full_date(d * 86400 + 43200)).unwrap_or_default();
-                    let say = format!("{}{}{}{}", g.title, if d.is_empty() { String::new() } else { format!(", finished {d}") }, if g.minutes() > 0 { format!(", {}", hours(g.minutes())) } else { String::new() }, g.score.map(|s| format!(", you gave it {s}")).unwrap_or_default());
+                    let d = day_text(&g.finished);
+                    let say = format!("{}{}{}{}", g.title, if d.is_empty() { String::new() } else { format!(", finished {} {d}", if d.len() == 4 { "in" } else { "on" }) }, if g.minutes() > 0 { format!(", {}", hours(g.minutes())) } else { String::new() }, g.score.map(|s| format!(", you gave it {s}")).unwrap_or_default());
                     let id = g.id.clone();
                     view! { <button class="ps-s" style=format!("--n:{}", i.min(14)) title=say.clone() aria-label=say on:click=move |_| c.show(id.clone()) inner_html=stamp(&g, if d.is_empty() { "Finished" } else { &d })></button> }
                 }).collect_view()}</div></section>
@@ -299,6 +300,12 @@ mod tests {
         assert!(stamp(&g("<x>", "RPG", "Finished"), "Dec 22, 2026").contains("&lt;x&gt;"));
     }
 
+    #[test]
+    fn a_year_alone_comes_after_its_days() {
+        let mut l: Vec<Game> = ["", "2024", "2025-01-01", "2024-01-01", "2024-12-31"].map(|f| Game { finished: f.into(), ..Default::default() }).to_vec();
+        l.sort_by(newest);
+        assert_eq!(l.iter().map(|g| g.finished.as_str()).collect::<Vec<_>>(), ["2025-01-01", "2024-12-31", "2024-01-01", "2024", ""]);
+    }
     #[test]
     fn taste_compares_what_was_started() {
         let mut l = vec![g("a", "RPG", "Finished"), g("b", "RPG", "Finished"), g("c", "RPG", "Abandoned"), g("d", "Horror", "Abandoned"), g("e", "Horror", "Abandoned"), g("f", "Horror", "Playing"), g("h", "Sports", "Finished"), g("i", "Shooter", "Live")];

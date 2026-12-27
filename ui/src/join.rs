@@ -53,6 +53,12 @@ pub fn guess(g: &Game, now: i64) -> &'static str {
     }
 }
 
+/// Today where the player is, like 2026-12-22.
+fn today() -> String {
+    let (y, m, d) = ymd(crate::cal::local_day(now()));
+    format!("{y}-{m:02}-{d:02}")
+}
+
 /// Asks how a game should go into the tracker. Nothing is sent before the player says yes.
 #[component]
 pub fn Join(id: String) -> impl IntoView {
@@ -81,8 +87,9 @@ pub fn Join(id: String) -> impl IntoView {
             status: String,
             score: Option<f32>,
             fav: bool,
+            today: String,
         }
-        let t = T { id: id.get_value(), title: name.get_untracked().trim().into(), status: status.get_untracked().into(), score: score.get_untracked(), fav: fav.get_untracked() };
+        let t = T { id: id.get_value(), title: name.get_untracked().trim().into(), status: status.get_untracked().into(), score: score.get_untracked(), fav: fav.get_untracked(), today: today() };
         busy.set(true);
         leptos::task::spawn_local(async move {
             let (me, title) = (t.id.clone(), t.title.clone());
@@ -109,6 +116,7 @@ pub fn Join(id: String) -> impl IntoView {
                 <div class="chips" role="group" aria-label="Progress">
                     {STATES.into_iter().skip(1).map(|(t, v)| view! { <button class="chip" aria-pressed=move || (status.get() == v).to_string() on:click=move |_| status.set(v)>{t}</button> }).collect_view()}
                 </div>
+                {move || (status.get() == "Playing").then(|| view! { <p class="tde">"Today becomes its start date, unless your tracker already has one."</p> })}
                 <h5>"Your score"</h5>
                 <Score at=score.into() set=Callback::new(move |v: f32| score.set((v > 0.0).then_some(v))) />
                 <Switch label="Favourite" sub="" on=fav.into() set=Callback::new(move |v| fav.set(v)) />

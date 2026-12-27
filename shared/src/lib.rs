@@ -102,6 +102,7 @@ pub struct Game {
     pub times: u32,
     /// Dates like 2026-12-22, empty when unknown.
     pub started: String,
+    /// Also just a year like 2026, when that is all that is known.
     pub finished: String,
     /// Hours to beat the main story, 0 when unknown.
     pub main_h: f32,

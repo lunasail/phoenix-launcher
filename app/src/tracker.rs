@@ -55,6 +55,8 @@ pub struct Entry {
     pub times_played: u32,
     pub started_at: Option<String>,
     pub finished_at: Option<String>,
+    /// "year" when only the year is known; the date is then 1 January.
+    pub finished_precision: Option<String>,
     pub series: Option<String>,
     pub main_hours: Option<f64>,
     pub critics: Option<f64>,
@@ -301,7 +303,7 @@ pub fn reconcile(d: &mut Data, list: &[Entry]) -> Push {
         g.gold = e.gold;
         g.times = e.times_played;
         g.started = e.started_at.clone().unwrap_or_default();
-        g.finished = e.finished_at.clone().unwrap_or_default();
+        g.finished = finished(e);
         g.series = e.series.clone().unwrap_or_default();
         g.main_h = e.main_hours.unwrap_or(0.0) as f32;
         g.critic = e.critics.unwrap_or(0.0).round() as u32;
@@ -581,6 +583,26 @@ pub fn page(st: &Store, id: &str) -> Result<Value, String> {
     Ok(call("GET", &format!("/games/{n}"), Some(&key), None, 30)?["game"].take())
 }
 
+/// The day a game was finished, or only the year when the website knows no more.
+fn finished(e: &Entry) -> String {
+    let mut d = e.finished_at.clone().unwrap_or_default();
+    if e.finished_precision.as_deref() == Some("year") && d.is_char_boundary(4) {
+        d.truncate(4);
+    }
+    d
+}
+/// The player's changes in the website's words.
+fn for_site(mut m: Map<String, Value>) -> Map<String, Value> {
+    if let Some(s) = m.get_mut("status") {
+        *s = json!(to_site(s.as_str().unwrap_or("")));
+    }
+    if let Some(y) = m.get("finishedAt").and_then(|v| v.as_str()).filter(|d| d.len() == 4).map(String::from) {
+        m.insert("finishedAt".into(), json!(format!("{y}-01-01")));
+        m.insert("finishedPrecision".into(), json!("year"));
+    }
+    m
+}
+
 /// Puts the player's own changes on a game here. `null` clears a field.
 fn apply(g: &mut Game, m: &Map<String, Value>) {
     let text = |v: &Value| v.as_str().unwrap_or("").to_string();
@@ -618,11 +640,7 @@ pub fn edit(st: &Store, id: &str, mine: Map<String, Value>, game: Map<String, Va
             call("PUT", &format!("/games/{n}"), Some(&key), Some(Value::Object(game)), 60)?;
         }
         if !mine.is_empty() {
-            let mut m = mine.clone();
-            if let Some(s) = m.get_mut("status") {
-                *s = json!(to_site(s.as_str().unwrap_or("")));
-            }
-            call("PUT", &format!("/library/{n}"), Some(&key), Some(Value::Object(m)), 30)?;
+            call("PUT", &format!("/library/{n}"), Some(&key), Some(Value::Object(for_site(mine.clone()))), 30)?;
         }
     } else if !game.is_empty() {
         return Err("Add this game to your tracker first.".into());
@@ -683,8 +701,14 @@ pub struct Entering {
     pub status: String,
     pub score: Option<f32>,
     pub fav: bool,
+    /// Today where the player is, like 2026-12-22.
+    pub today: String,
 }
 impl Entering {
+    /// The day it was started: today for a game that goes in as being played, unless the tracker knows a day already.
+    fn start(&self, known: &str) -> Option<&str> {
+        (self.status == "Playing" && known.is_empty() && shared::day(&self.today).is_some()).then_some(self.today.as_str())
+    }
     /// The game for the website, then the player's own side of it. A score or heart that wasn't given leaves the website's alone.
     fn bodies(&self, steam: u32) -> Result<(Value, Value), String> {
         let (title, status) = (self.title.trim(), to_site(&self.status));
@@ -733,13 +757,26 @@ pub fn add(app: &AppHandle, id: &str, how: Entering) -> Result<(), String> {
     let told = call("PUT", &format!("/library/{n}"), Some(&key), Some(mine), 30);
     sync(&st)?;
     told?;
+    // only now it's clear whether the website had a start date
+    let known = st.data.lock().unwrap().games.iter().find(|g| g.site == n).map(|g| g.started.clone()).unwrap_or_default();
+    let dated = how.start(&known).map(|day| {
+        call("PUT", &format!("/library/{n}"), Some(&key), Some(json!({"startedAt": day})), 30)?;
+        if let Some(g) = st.data.lock().unwrap().games.iter_mut().find(|g| g.site == n) {
+            g.started = day.into();
+        }
+        st.save();
+        Ok::<(), String>(())
+    });
     let app = app.clone();
     std::thread::spawn(move || {
         // prices and details take the website a while
         let _ = call("POST", &format!("/games/{n}/refresh"), Some(&key), None, 290);
         app.state::<Store>().poke(0);
     });
-    Ok(())
+    match dated {
+        Some(Err(_)) => Err("It's in your tracker, but the start date couldn't be saved. You can set it with Edit.".into()),
+        _ => Ok(()),
+    }
 }
 
 /// Waits until there is something to sync. It never polls, so the website's database can sleep.
@@ -886,7 +923,7 @@ mod tests {
 
     #[test]
     fn a_game_goes_in_the_way_the_player_said() {
-        let e = Entering { title: " Hades ".into(), status: "Paused".into(), score: Some(8.5), fav: false };
+        let e = Entering { title: " Hades ".into(), status: "Paused".into(), score: Some(8.5), fav: false, today: "2026-12-27".into() };
         let (game, mine) = e.bodies(7).unwrap();
         assert_eq!(game, json!({"title": "Hades", "status": to_site("Paused"), "steamAppid": 7}));
         assert_eq!(mine, json!({"status": to_site("Paused"), "score": 8.5}));
@@ -894,6 +931,31 @@ mod tests {
         for s in ["Playing", "Live", "Endless", "Paused", "Finished", "Planned", "Watching", "Abandoned"] {
             assert!(!to_site(s).is_empty(), "{s}");
         }
+    }
+
+    #[test]
+    fn only_a_game_added_as_playing_starts_today() {
+        let e = |s: &str| Entering { title: "Hades".into(), status: s.into(), score: None, fav: false, today: "2026-12-27".into() };
+        assert_eq!(e("Playing").start(""), Some("2026-12-27"));
+        assert_eq!(e("Playing").start("2025-03-04"), None);
+        for s in ["Live", "Endless", "Paused", "Finished", "Planned", "Watching", "Abandoned"] {
+            assert_eq!(e(s).start(""), None, "{s}");
+        }
+        assert_eq!(Entering { today: String::new(), ..e("Playing") }.start(""), None);
+    }
+
+    #[test]
+    fn a_game_can_be_finished_in_just_a_year() {
+        let mut d = data(vec![game("steam:7", "Hades", 7)]);
+        let e = Entry { finished_at: Some("2024-01-01".into()), finished_precision: Some("year".into()), ..entry(1, "Hades", 7) };
+        reconcile(&mut d, &[e.clone()]);
+        assert_eq!(d.games[0].finished, "2024");
+        reconcile(&mut d, &[Entry { finished_precision: Some("day".into()), ..e }]);
+        assert_eq!(d.games[0].finished, "2024-01-01");
+        let send = |v: Value| Value::Object(for_site(v.as_object().unwrap().clone()));
+        assert_eq!(send(json!({"finishedAt": "2023", "status": "Finished"})), json!({"finishedAt": "2023-01-01", "finishedPrecision": "year", "status": "finished"}));
+        assert_eq!(send(json!({"finishedAt": "2023-05-06"})), json!({"finishedAt": "2023-05-06"}));
+        assert_eq!(send(json!({"finishedAt": null})), json!({"finishedAt": null}));
     }
 
     #[test]

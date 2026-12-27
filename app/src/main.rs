@@ -814,8 +814,8 @@ fn sync(st: State<Store>, now: bool) {
 }
 
 #[tauri::command(async)]
-fn track(app: AppHandle, id: String, title: String, status: String, score: Option<f32>, fav: bool) -> Result<(), String> {
-    let r = tracker::add(&app, &id, tracker::Entering { title, status, score, fav });
+fn track(app: AppHandle, id: String, title: String, status: String, score: Option<f32>, fav: bool, today: String) -> Result<(), String> {
+    let r = tracker::add(&app, &id, tracker::Entering { title, status, score, fav, today });
     let _ = app.emit("changed", ());
     r
 }

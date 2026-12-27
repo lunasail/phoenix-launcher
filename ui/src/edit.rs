@@ -97,6 +97,8 @@ pub fn Edit() -> impl IntoView {
     let p = RwSignal::new(Page::default());
     // 0 loading, 1 there, 2 failed
     let state = RwSignal::new((0u8, String::new()));
+    // whether the finished date is only a year
+    let yearly = RwSignal::new(was.with_untracked(|m| m.finished_at.as_ref().is_some_and(|d| d.len() == 4)));
     let busy = RwSignal::new(false);
     let sure = RwSignal::new(false);
     let site = Memo::new(move |_| g.with(|g| g.site));
@@ -159,6 +161,7 @@ pub fn Edit() -> impl IntoView {
     };
     let undo = move |_| {
         me.set(was.get_untracked());
+        yearly.set(was.with_untracked(|m| m.finished_at.as_ref().is_some_and(|d| d.len() == 4)));
         p.set(old.get_untracked());
     };
     let take_out = move |_| {
@@ -181,6 +184,32 @@ pub fn Edit() -> impl IntoView {
         let v = Memo::new(move |_| me.with(|m| s(get(m))));
         view! { <label class="ef"><span>{label}</span><input type="date" prop:value=move || v.get() on:change=move |e| me.update(|m| *set(m) = opt(event_target_value(&e))) /></label> }
     };
+    let finished = move || {
+        let v = Memo::new(move |_| me.with(|m| s(&m.finished_at)));
+        let put = move |d: Option<String>| me.update(|m| m.finished_at = d);
+        let how = move |i: usize| {
+            yearly.set(i == 1);
+            let d = v.get_untracked();
+            if i == 1 {
+                put(d.get(..4).map(String::from))
+            } else if let Some(day) = was.with_untracked(|w| w.finished_at.clone()).filter(|w| w.len() > 4 && !d.is_empty() && w.starts_with(&d)) {
+                // back to the day it was; any other year stays until a day is picked
+                put(Some(day))
+            }
+        };
+        let year = js_sys::Date::new_0().get_full_year();
+        view! { <div class="ef"><span>"Finished"</span>
+            {move || if yearly.get() {
+                view! { <select class="yr" aria-label="Year you finished it" on:change=move |e| put(opt(event_target_value(&e)))>
+                    <option value="" selected=move || v.with(|v| v.is_empty())>"No date"</option>
+                    {(1980..=year).rev().map(|y| { let y = y.to_string(); let (z, n) = (y.clone(), y.clone()); view! { <option value=n selected=move || v.with(|v| *v == z)>{y}</option> } }).collect_view()}
+                </select> }.into_any()
+            } else {
+                view! { <input type="date" aria-label="Day you finished it" prop:value=move || v.with(|v| if v.len() > 4 { v.clone() } else { String::new() }) on:change=move |e| put(opt(event_target_value(&e))) /> }.into_any()
+            }}
+            <Seg label="How exact is it" items=vec!["Exact day".into(), "Only the year".into()] at=Signal::derive(move || yearly.get() as usize) pick=Callback::new(how) />
+        </div> }
+    };
     let yours = move || {
         let hours = Memo::new(move |_| me.with(|m| m.hours.map(|h| h.to_string()).unwrap_or_default()));
         let times = Memo::new(move |_| me.with(|m| m.times_played.to_string()));
@@ -199,7 +228,7 @@ pub fn Edit() -> impl IntoView {
             <div class="e2">
                 <label class="ef"><span>"Hours played"</span><input inputmode="decimal" prop:value=move || hours.get() on:change=move |e| { let t = event_target_value(&e); me.update(|m| m.hours = num(&t).map(|h| (h.min(99999.0) * 10.0).round() / 10.0)); hours.with_untracked(|h| wasm_bindgen::JsCast::unchecked_into::<web_sys::HtmlInputElement>(e.target().unwrap()).set_value(h)) } /><small>"What you play from now on is added to this."</small></label>
                 {move || tracked().then(|| view! { <label class="ef"><span>"Times played through"</span><input type="number" min="0" max="999" prop:value=move || times.get() on:change=move |e| me.update(|m| m.times_played = num(&event_target_value(&e)).unwrap_or(0.0).min(999.0) as u32) /></label> })}
-                {move || tracked().then(|| (date("Started", |m| &m.started_at, |m| &mut m.started_at), date("Finished", |m| &m.finished_at, |m| &mut m.finished_at)))}
+                {move || tracked().then(|| (date("Started", |m| &m.started_at, |m| &mut m.started_at), finished()))}
             </div>
             <label class="ef"><span>"Notes"</span><textarea rows="5" prop:value=move || note.get() on:input=move |e| { let t = event_target_value(&e); me.update(|m| m.notes = (!t.is_empty()).then_some(t)) }></textarea></label>
             {move || tracked().then(|| view! {

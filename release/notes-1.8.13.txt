@@ -1,0 +1,2 @@
+A finished date can be just a year, the same as on your tracker
+Adding a game to your tracker as Playing sets today as its start date, unless it already has one

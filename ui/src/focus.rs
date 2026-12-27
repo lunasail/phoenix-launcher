@@ -467,7 +467,6 @@ fn Story(g: Memo<Game>, id: Memo<String>, tab: RwSignal<usize>) -> impl IntoView
 fn panel(k: usize, c: Ctx, g: Memo<Game>, det: RwSignal<Option<Details>>, ext: RwSignal<Option<Page>>) -> AnyView {
     let gg = g.get_untracked();
     let wait = || view! { <div class="skel"><i></i><i></i></div> }.into_any();
-    let when = |d: &str| day(d).map(|d| full_date(d * 86400 + 43200)).unwrap_or_default();
     match k {
         0 => {
             let own = !matches!(gg.src.as_str(), "Steam" | "Tracker");
@@ -476,7 +475,7 @@ fn panel(k: usize, c: Ctx, g: Memo<Game>, det: RwSignal<Option<Details>>, ext: R
             let most = l.iter().map(|s| s.secs).max().unwrap_or(1).max(1) as f64;
             let facts = move || g.with(|g| {
                 let (big, what) = det.with(|d| weight(g, d.as_ref())).unwrap_or_default();
-                let l = [("Time on it", hours(g.minutes())), (if what == "needed" { "Room it needs" } else { "On your disk" }, big), ("Last played", ago(g.last)), ("Main story", g.done().filter(|_| g.main_h > 0.0).map(|d| format!("{:.0}%", d * 100.0)).unwrap_or_default()), ("Times finished", if g.times > 0 { g.times.to_string() } else { String::new() }), ("Started", when(&g.started)), ("Finished", when(&g.finished))];
+                let l = [("Time on it", hours(g.minutes())), (if what == "needed" { "Room it needs" } else { "On your disk" }, big), ("Last played", ago(g.last)), ("Main story", g.done().filter(|_| g.main_h > 0.0).map(|d| format!("{:.0}%", d * 100.0)).unwrap_or_default()), ("Times finished", if g.times > 0 { g.times.to_string() } else { String::new() }), ("Started", day_text(&g.started)), ("Finished", day_text(&g.finished))];
                 view! { <div class="fnm">{l.into_iter().filter(|x| !x.1.is_empty()).map(|(k, v)| view! { <div><b>{v}</b><span>{k}</span></div> }).collect_view()}</div> }
             });
             view! {
