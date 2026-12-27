@@ -1,0 +1,3 @@
+Every look has its own new font: Oxanium for the Skill Tree, Grenze Gotisch for the Quest Log, Urbanist for Focus and Rye for the Atlas
+Small text in the Quest Log and the Atlas stays in a plain font so it is easy to read
+The fonts come with Phoenix, so they work without internet
