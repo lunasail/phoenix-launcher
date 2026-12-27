@@ -281,7 +281,7 @@ pub fn Tree() -> impl IntoView {
                     fit(&next, None);
                 }
                 request_animation_frame(move || {
-                    let Some(root) = svg.get_untracked() else { return };
+                    let Some(root) = svg.try_get_untracked().flatten() else { return };
                     let root: &Element = root.unchecked_ref();
                     let polar = |x: f64, y: f64| (y.atan2(x / X), (x / X).hypot(y));
                     let found = named(root, ".nd", "data-id");
@@ -354,7 +354,7 @@ pub fn Tree() -> impl IntoView {
                             drawn.set(end);
                             phase.set("grow");
                             // the lines draw themselves: one value on their group moves them all
-                            let lines = svg.get_untracked().and_then(|s| s.unchecked_ref::<Element>().query_selector(".ted").ok().flatten()).and_then(|e| e.dyn_into::<web_sys::SvgElement>().ok());
+                            let lines = svg.try_get_untracked().flatten().and_then(|s| s.unchecked_ref::<Element>().query_selector(".ted").ok().flatten()).and_then(|e| e.dyn_into::<web_sys::SvgElement>().ok());
                             let draw = move |p: f64| {
                                 let Some(l) = &lines else { return };
                                 let s = l.style();
@@ -409,7 +409,7 @@ pub fn Tree() -> impl IntoView {
             }
             let (pos, hub_at, run) = (pos.clone(), hub_at.clone(), run.clone());
             request_animation_frame(move || {
-                let Some(root) = svg.get_untracked() else { return };
+                let Some(root) = svg.try_get_untracked().flatten() else { return };
                 let root: &Element = root.unchecked_ref();
                 let (found, brs) = (named(root, ".nd", "data-id"), named(root, ".br", "data-key"));
                 let fresh: Vec<_> = next.brs.iter().filter(|b| !hubs.contains_key(&b.key)).filter_map(|b| Some((brs.get(&b.key)?.query_selector(".bri").ok()??.dyn_into::<web_sys::SvgElement>().ok()?, -b.x, -b.y))).collect();
