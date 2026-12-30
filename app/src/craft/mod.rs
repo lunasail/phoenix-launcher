@@ -613,7 +613,7 @@ pub fn craft_stop(shop: State<Shop>) {
 /// Where new packs go. The ones that exist stay where they are.
 #[tauri::command(async)]
 pub fn craft_home(app: AppHandle, shop: State<Shop>) -> Result<(), String> {
-    let Some(d) = rfd::FileDialog::new().set_title("Pick a folder for your packs").pick_folder() else { return Ok(()) };
+    let Some(d) = crate::pick::folder(&app, "Pick a folder for your packs") else { return Ok(()) };
     if d.starts_with(prism::root()) || d.starts_with(start::dot()) || d.starts_with(&shop.dir) || d.parent().is_none() {
         return Err("Pick a folder of its own, not one that belongs to a launcher or a whole drive.".into());
     }
@@ -930,8 +930,8 @@ pub fn craft_javas(shop: State<Shop>) -> Vec<(String, String)> {
     start::javas(&shop.dir.join("minecraft"))
 }
 #[tauri::command(async)]
-pub fn craft_java() -> Result<Option<String>, String> {
-    let Some(f) = rfd::FileDialog::new().add_filter("Java", &["exe"]).set_title("Pick java.exe, in Java's bin folder").pick_file() else { return Ok(None) };
+pub fn craft_java(app: AppHandle) -> Result<Option<String>, String> {
+    let Some(f) = crate::pick::file(&app, "Pick java.exe, in Java's bin folder", "Java", &["exe"]) else { return Ok(None) };
     if !f.file_name().is_some_and(|n| ["java.exe", "javaw.exe"].iter().any(|x| n.eq_ignore_ascii_case(x))) {
         return Err("That isn't Java. Pick java.exe, which is in the bin folder of a Java.".into());
     }
@@ -1033,7 +1033,7 @@ pub fn craft_pack(app: AppHandle, st: State<crate::Store>, pid: String, mc: Vec<
 /// A finished pack from a file on this PC.
 #[tauri::command(async)]
 pub fn craft_file(app: AppHandle, st: State<crate::Store>) -> Result<Got, String> {
-    let f = rfd::FileDialog::new().add_filter("Packs", &["mrpack", "zip"]).set_title("Pick a pack file").pick_file().ok_or("Stopped.")?;
+    let f = crate::pick::file(&app, "Pick a pack file", "Packs", &["mrpack", "zip"]).ok_or("Stopped.")?;
     let r = job(&app, "", "Getting a pack", |step| unpack(&app.state::<Shop>(), &f, &Hit::default(), memory(&st, true), step))?;
     Ok(arrived(app, r))
 }

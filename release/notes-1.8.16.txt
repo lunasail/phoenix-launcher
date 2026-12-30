@@ -1,0 +1,3 @@
+Open a file in New pack works every time, for .mrpack files from Modrinth and .zip packs from CurseForge
+The windows for picking a game, a folder, Java or a map open every time too
+They always open in front of Phoenix

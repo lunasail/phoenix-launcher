@@ -29,8 +29,8 @@ pub fn picture(st: &Store, key: &str) -> Option<PathBuf> {
 }
 
 #[tauri::command(async)]
-pub fn guide_pick() -> Option<String> {
-    rfd::FileDialog::new().add_filter("Pictures", &KINDS).set_title("Pick a map or guide").pick_file().map(|p| p.to_string_lossy().into_owned())
+pub fn guide_pick(app: AppHandle) -> Option<String> {
+    crate::pick::file(&app, "Pick a map or guide", "Pictures", &KINDS).map(|p| p.to_string_lossy().into_owned())
 }
 
 #[tauri::command(async)]

@@ -13,6 +13,7 @@ mod near;
 mod online;
 mod pc;
 mod perf;
+mod pick;
 mod pulse;
 mod ready;
 mod scan;
@@ -1064,15 +1065,15 @@ fn match_game(app: AppHandle, st: State<Store>, id: String, steam_id: u32) {
 }
 
 #[tauri::command(async)]
-fn pick_exe() -> Option<(String, String)> {
-    let f = rfd::FileDialog::new().add_filter("Games", &["exe", "lnk"]).set_title("Pick the game's program").pick_file()?;
+fn pick_exe(app: AppHandle) -> Option<(String, String)> {
+    let f = pick::file(&app, "Pick the game's program", "Games", &["exe", "lnk"])?;
     let dir = f.parent()?.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
     Some((f.to_string_lossy().into_owned(), dir))
 }
 
 #[tauri::command(async)]
-fn pick_dir() -> Option<String> {
-    rfd::FileDialog::new().set_title("Pick a folder that holds games").pick_folder().map(|p| p.to_string_lossy().into_owned())
+fn pick_dir(app: AppHandle) -> Option<String> {
+    pick::folder(&app, "Pick a folder that holds games").map(|p| p.to_string_lossy().into_owned())
 }
 
 #[tauri::command]
